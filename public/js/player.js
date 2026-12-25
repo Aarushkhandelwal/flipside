@@ -82,6 +82,12 @@ function onYouTubeState({ data }) {
 function onYouTubeError({ data }) {
   if (player.engine !== 'youtube') return;
   if (data === 153) { setPlaying(false); emit('toast', 'YouTube couldn\'t tell which site is playing the video. Turn off strict privacy blocking for this site.'); return; }
+  if ((data === 101 || data === 150) && /^[\d.]+$|^\[/.test(location.hostname)) { // YouTube refuses most official music videos on number-only addresses
+    player.loadedId = null;
+    setPlaying(false);
+    emit('toast', `YouTube blocks this video at ${location.hostname}. Open Flipside at its web address (or localhost on the computer) to play it.`);
+    return;
+  }
   const song = player.queue.current;
   const other = song && nextAlternative(song);
   if (other) load(song, other);

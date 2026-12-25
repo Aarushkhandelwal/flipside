@@ -6,17 +6,19 @@ import { state, setMatch, addTo, playlist, updatePlaylist, createPlaylist, newId
 import { songKey, parseSongList, fromFileName, readId3 } from './parse.js';
 import { rank, searchText } from './match.js';
 import { shuffled } from './queue.js';
+import * as youtube from './youtube.js';
 
 const APP = 'Flipside';
 const AUDIUS = 'https://api.audius.co/v1';
-let serverHasKey = false;
 
-export const hasKey = () => Boolean(state.settings.ytKey || serverHasKey);
+const key = () => state.settings.ytKey;
+export const hasKey = () => Boolean(key());
+export const checkKey = youtube.checkKey;
 
-async function readJson(url, options) {
+async function readJson(url) {
   let res;
   try {
-    res = await fetch(url, options);
+    res = await fetch(url);
   } catch {
     throw Object.assign(new Error('Can\'t connect. Check your internet and try again.'), { code: 'offline' });
   }
@@ -25,12 +27,8 @@ async function readJson(url, options) {
   return body;
 }
 
-export const api = (path, params = {}, key = state.settings.ytKey) =>
-  readJson(`/api/${path}?${new URLSearchParams(params)}`, key && path.startsWith('youtube') ? { headers: { 'x-youtube-key': key } } : {});
-
-export async function checkServer() {
-  try { serverHasKey = (await api('status')).youtubeKey; } catch { /* offline; searches will say so */ }
-}
+/** The site's own small helpers, for services that don't answer browsers directly. */
+const helper = (name, params) => readJson(`/api/${name}?${new URLSearchParams(params)}`);
 
 // ---- shaping ----
 const fromSpotify = (t) => ({ id: `sp:${t.id}`, src: 'match', title: t.title, artist: t.artist, art: t.art, dur: t.dur });
@@ -57,7 +55,7 @@ async function audius(path, params = {}) {
 }
 export const searchAudius = (q, limit = 20) => audius('tracks/search', { query: q, limit });
 export const trending = () => audius('tracks/trending', { limit: 20 });
-export const searchYouTube = async (q) => (await api('youtube/search', { q })).map(fromVideo);
+export const searchYouTube = async (q) => (await youtube.search(q, key())).map(fromVideo);
 
 export const audiusUrl = (ref) => `${AUDIUS}/tracks/${encodeURIComponent(ref)}/stream?app_name=${APP}`;
 
@@ -71,7 +69,7 @@ export async function resolve(song) {
   if (saved?.src === 'audius') return saved;
   if (saved && Date.now() - saved.at < MONTH) return saved;
   if (saved) { // YouTube asks apps to re-check anything they've kept for a month
-    const fresh = await api('youtube/video', { id: saved.ref }).catch((err) => {
+    const fresh = await youtube.video(saved.ref).catch((err) => {
       if (err.code === 'offline') throw err;
       return null;
     });
@@ -82,7 +80,7 @@ export async function resolve(song) {
     }
   }
   if (!hasKey()) throw Object.assign(new Error('This song needs a YouTube match.'), { code: 'no_key' });
-  const videos = rank(song, await api('youtube/search', { q: searchText(song) }));
+  const videos = rank(song, await youtube.search(searchText(song), key()));
   if (!videos.length) throw Object.assign(new Error(`YouTube has nothing for "${song.title}".`), { code: 'none' });
   const match = { src: 'youtube', ref: videos[0].vid, alts: videos.slice(1, 6).map((v) => v.vid) };
   setMatch(song.id, match);
@@ -99,10 +97,12 @@ export function nextAlternative(song) {
 }
 
 // ---- importing ----
+const fetchPlaylist = ({ service, id }) => (service === 'spotify' ? helper('spotify', { kind: 'playlist', id }) : youtube.playlist(id, key()));
+
 export async function importPlaylist(link) {
   const existing = state.playlists.find((p) => p.source?.id === link.id);
   if (existing) return { playlist: existing, added: await syncPlaylist(existing) };
-  const data = await api(`${link.service}/playlist`, { id: link.id });
+  const data = await fetchPlaylist(link);
   const songs = data.songs.map(link.service === 'spotify' ? fromSpotify : fromVideo);
   const p = createPlaylist(data.name, {
     art: data.art, source: { service: link.service, id: link.id }, seen: songs.map((s) => s.id), total: data.total, shown: data.shown, syncedAt: Date.now(),
@@ -112,7 +112,7 @@ export async function importPlaylist(link) {
 
 /** Adds anything new. Songs the listener removed here stay removed. */
 export async function syncPlaylist(p) {
-  const data = await api(`${p.source.service}/playlist`, { id: p.source.id });
+  const data = await fetchPlaylist(p.source);
   if (!playlist(p.id)) return 0; // deleted while we were asking
   const songs = data.songs.map(p.source.service === 'spotify' ? fromSpotify : fromVideo);
   const seen = new Set(p.seen);
@@ -124,8 +124,8 @@ export async function syncPlaylist(p) {
 
 export async function songFromLink(link) {
   return link.service === 'spotify'
-    ? fromSpotify(await api('spotify/track', { id: link.id }))
-    : fromVideo(await api('youtube/video', { id: link.id }));
+    ? fromSpotify(await helper('spotify', { kind: 'track', id: link.id }))
+    : fromVideo(await youtube.video(link.id));
 }
 
 export async function importList(file, target) {
@@ -211,7 +211,7 @@ export async function recommend() {
   if (!top.length) return { because: [], songs: [] };
   // Small artists may have no related list, so ask about a few and keep three that do.
   const asked = [top[0], ...shuffled(top.slice(1)).slice(0, 5)];
-  const answers = await Promise.all(asked.map(async (a) => [a, await api('related', { artist: a }).catch(() => [])]));
+  const answers = await Promise.all(asked.map(async (a) => [a, await helper('related', { artist: a }).catch(() => [])]));
   const useful = answers.filter(([, list]) => list.length).slice(0, 3);
   const seeds = (useful.length ? useful : answers.slice(0, 1)).map(([a]) => a);
   const related = useful.map(([, list]) => list);
@@ -228,8 +228,21 @@ export async function similar(song, limit = 12) {
     const found = artist ? await searchAudius(artist, limit).catch(() => []) : [];
     return found.length ? found : (await trending()).slice(0, limit);
   }
-  const related = artist ? await api('related', { artist }).catch(() => []) : [];
+  const related = artist ? await helper('related', { artist }).catch(() => []) : [];
   return songsNear([artist, ...shuffled(related).slice(0, 4)].filter(Boolean), limit);
 }
 
-export const chart = async () => (await api('chart', { country: state.settings.country })).map(fromApple);
+/** Most played songs in the listener's country, or iTunes best sellers if that chart is unavailable. */
+export async function chart() {
+  const { country } = state.settings;
+  try {
+    return { songs: (await helper('chart', { country })).map(fromApple), kind: 'Most played' };
+  } catch {
+    const body = await readJson(`https://itunes.apple.com/${country}/rss/topsongs/limit=25/json`);
+    const songs = [].concat(body.feed?.entry || []).map((e) => fromApple({
+      id: e.id.attributes['im:id'], title: e['im:name'].label, artist: e['im:artist'].label, dur: 0,
+      art: e['im:image'].at(-1).label.replace(/170x170bb\.png/, '100x100bb.jpg'),
+    }));
+    return { songs, kind: 'Best sellers' };
+  }
+}

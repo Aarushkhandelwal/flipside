@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Flipside</title>
   <meta name="description" content="Your Spotify and YouTube playlists and your own songs, in one player.">
-  <meta name="theme-color" content="#1d1428" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f4eff9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/icon-180.png">
@@ -24,6 +23,7 @@
   <main id="main" tabindex="-1"></main>
 
   <section id="player" aria-label="Player">
+    <div id="glow"></div>
     <button class="icon collapse" id="collapse" aria-label="Close player"></button>
     <div class="stage" id="stage">
       <div class="video"><div id="yt"></div></div>

@@ -2,21 +2,37 @@
 
 A music player for your own playlists. Bring them in from Spotify and YouTube, add songs from your device, and play everything in one place on a computer or phone.
 
-## Start it
+It runs in the browser. There is no database and no account: playlists, settings and added songs stay in the browser you use.
 
-You need [Node.js](https://nodejs.org) 22.9 or newer. There is nothing else to install.
+## Put it online
+
+[Vercel](https://vercel.com) hosts it free for personal use, with an address of its own that works anywhere. Your computer doesn't have to be on.
+
+**Quick way**, from this folder:
+
+```
+npx vercel --prod
+```
+
+Sign in when it asks, accept the suggested answers, and open the address it prints.
+
+**With GitHub:** push this folder to a repo, then in Vercel choose **Add New > Project** and pick the repo. Every push then updates the site.
+
+On your phone, open the address and choose **Add to Home Screen**.
+
+## Try it on this computer
+
+You need [Node.js](https://nodejs.org) 22 or newer. There is nothing else to install.
 
 ```
 npm start
 ```
 
-Then open <http://localhost:3000>.
-
-**On your phone:** connect to the same Wi-Fi and open the "On your phone" address that `npm start` prints. If Windows asks, allow Node.js on private networks. The computer has to stay on. To use it anywhere, put it online (below).
+Then open <http://localhost:3000>. It also prints an address for phones on the same Wi-Fi, but YouTube blocks many official music videos at addresses made only of numbers, so use the online version on a phone.
 
 ## First-time setup: the YouTube key
 
-Spotify doesn't let other sites play its songs, so Flipside plays the YouTube version of each one. To find that version by itself it needs a free key from Google. The steps are in the app under **Settings**.
+Spotify doesn't let other sites play its songs, so Flipside plays the YouTube version of each one. To find that version by itself it needs a free key from Google. The steps are in the app under **Settings**. The key stays in your browser and is only sent to Google.
 
 These work without a key: single YouTube links, songs from your device, and everything from Audius.
 
@@ -27,7 +43,7 @@ These work without a key: single YouTube links, songs from your device, and ever
 | **Spotify playlists** | Paste a public playlist's link. New songs are added while Flipside is open (checked on opening and every 5 minutes). |
 | **YouTube playlists** | Same, with a link to a public or unlisted playlist. Needs the key. |
 | **Your own songs** | Add MP3, M4A, FLAC and other files. They stay in your browser. |
-| **Remixes and remakes** | Search Audius (free, full songs) and YouTube, or choose a different version from any song's menu. |
+| **Remixes and remakes** | Search Audius (free, full songs) and YouTube, or choose a different version from a Spotify song's menu. |
 | **Queue** | Play next, add to queue, drag to reorder. |
 | **Shuffle and repeat** | Turning shuffle off restores the original order. |
 | **Suggestions** | Based on the artists you play. Similar songs can carry on when the queue ends. |
@@ -38,29 +54,15 @@ These work without a key: single YouTube links, songs from your device, and ever
 - **Ads:** Flipside has none. YouTube may show its own inside its player, and YouTube's rules don't allow removing them.
 - **Locked phone:** YouTube pauses when the screen locks. Audius songs and your own files can keep playing.
 - **A new YouTube key finds about 100 songs a day.** Each song is looked up once and remembered.
-- **Playlists live in the browser you use.** Settings has a file export for moving them to another device.
-- Reading Spotify's public page isn't an official feature, so it could stop working if Spotify changes the page. CSV import doesn't depend on it.
+- **Each address and each browser keeps its own playlists.** Settings has a file export for moving them.
+- Reading Spotify's public page isn't an official feature, so it could stop working if Spotify changes the page or blocks the host. CSV import doesn't depend on it.
 
 This is a personal project. Before opening it to the public, check the terms of Spotify, YouTube, Apple, Deezer and Audius.
-
-## Put it online
-
-1. Push this folder to a GitHub repo.
-2. On [Render](https://render.com), choose **New > Blueprint** and pick the repo. `render.yaml` has the settings.
-3. Open the address Render gives you on your phone, then use **Add to Home Screen**.
-
-Render's free plan sleeps when unused, so the first visit can take about a minute.
-
-If you add a shared key (`YOUTUBE_API_KEY`), everyone who opens your site uses up the same daily searches. Never commit the key: `.env` is already ignored by Git.
 
 ## For developers
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `server.js`: serves the site and talks to services browsers can't reach directly
-- `spotify.js`: reads Spotify's public pages
-- `public/js/sources.js`: search, import, matching and suggestions
-- `public/js/player.js`: playback
-- `public/js/queue.js`, `parse.js`, `match.js`: logic, covered by tests
-- `public/js/app.js`: the interface
-- `public/js/store.js`: saving in the browser
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `api/`: three small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
+- `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

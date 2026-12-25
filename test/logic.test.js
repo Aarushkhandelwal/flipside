@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Queue } from '../public/js/queue.js';
 import { parseLink, parseSongList, fromFileName, songKey, readId3 } from '../public/js/parse.js';
 import { rank } from '../public/js/match.js';
-import { parsePlaylist, parseTrack } from '../spotify.js';
+import { parsePlaylist, parseTrack } from '../lib/spotify.js';
 
 const songs = (n) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, title: `Song ${i}` }));
 const ids = (q) => q.items.map((i) => i.song.id);

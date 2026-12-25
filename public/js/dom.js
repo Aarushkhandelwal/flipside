@@ -31,6 +31,8 @@ const PATHS = {
   more: '!M5 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM12 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM19 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z',
   close: 'M6 6l12 12M18 6 6 18',
   down: 'M5 9l7 7 7-7',
+  left: 'M15 5l-7 7 7 7',
+  right: 'M9 5l7 7-7 7',
   grip: 'M5 9h14M5 15h14',
   sync: 'M19.5 8A8 8 0 0 0 5 8.5M4.5 4.5v4h4M4.5 16a8 8 0 0 0 14.5-.5M19.5 19.5v-4h-4',
   volume: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11',
@@ -72,6 +74,9 @@ export function art(item, className = 'art') {
   } else label();
   return box;
 }
+
+/** Cover art blown up and blurred, used as coloured light behind things. */
+export const glow = (src) => h('div', { class: 'glow', 'aria-hidden': 'true' }, src && /^(https:|data:image\/)/.test(src) && h('img', { src, alt: '', onerror: (e) => e.target.remove() }));
 
 const sheetEl = () => document.getElementById('sheet');
 /** Opens a dialog. `build(close)` returns its contents. */

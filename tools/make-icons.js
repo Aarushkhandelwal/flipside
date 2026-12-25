@@ -2,7 +2,7 @@
 import { deflateSync, crc32 } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 
-const BACK = [29, 20, 40], GOLD = [255, 178, 36], PINK = [228, 80, 122];
+const BACK = [0, 0, 0], GOLD = [255, 178, 36], PINK = [228, 80, 122];
 const colour = (x, y) => {
   const d = Math.hypot(x - 0.5, y - 0.5);
   if (d > 0.344 || d < 0.086) return BACK;
