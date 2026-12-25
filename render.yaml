@@ -1,0 +1,13 @@
+# Lets Render.com (free plan) run the site from your GitHub repo.
+services:
+  - type: web
+    name: flipside
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: TRUST_PROXY
+        value: "1"

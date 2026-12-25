@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Flipside</title>
+  <meta name="description" content="Your Spotify and YouTube playlists and your own songs, in one player.">
+  <meta name="theme-color" content="#1d1428" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4eff9" media="(prefers-color-scheme: light)">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Figtree:wght@400..700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <nav id="nav" aria-label="Main">
+    <a class="brand" href="#home"><img src="/icons/icon.svg" alt="" width="30" height="30"><span>Flipside</span></a>
+    <div class="tabs" id="tabs"></div>
+    <div class="side-lists" id="side-lists"></div>
+  </nav>
+
+  <main id="main" tabindex="-1"></main>
+
+  <section id="player" aria-label="Player">
+    <button class="icon collapse" id="collapse" aria-label="Close player"></button>
+    <div class="stage" id="stage">
+      <div class="video"><div id="yt"></div></div>
+      <div class="cover" id="cover"></div>
+    </div>
+    <div class="now" id="now"></div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position in song">
+      <div class="times"><span id="time">0:00</span><span id="dur">0:00</span></div>
+    </div>
+    <div class="controls" id="controls"></div>
+    <label class="volume"><span id="vol-icon"></span><input type="range" id="volume" min="0" max="100" aria-label="Volume"></label>
+    <div class="queue" id="queue"></div>
+  </section>
+
+  <dialog id="sheet"></dialog>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <noscript>Flipside needs JavaScript to play music.</noscript>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

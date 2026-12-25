@@ -1,0 +1,12 @@
+{
+  "name": "flipside",
+  "version": "1.0.0",
+  "description": "A music player for your own playlists: Spotify and YouTube import, queue, shuffle and recommendations.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.9" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,690 @@
+import { h, icon, iconButton, art, time, sheet, toast, attempt } from './dom.js';
+import {
+  state, load as loadStore, on, playlist, songsOf, isMine, addTo, removeFrom, createPlaylist, updatePlaylist, deletePlaylist,
+  setMatch, setSetting, backup, restore,
+} from './store.js';
+import * as music from './sources.js';
+import * as play from './player.js';
+import { parseLink, parseSongList } from './parse.js';
+import { rank, searchText } from './match.js';
+
+const { player } = play;
+const $ = (id) => document.getElementById(id);
+const main = $('main');
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+const SERVICE = { spotify: 'Spotify', youtube: 'YouTube' };
+
+// ================= songs in lists =================
+
+const KIND = { youtube: 'YouTube', audius: 'Audius', file: 'Your file' };
+
+function row(song, { songs, index, playlistId } = {}) {
+  const start = () => (songs ? play.playSongs(songs, index) : play.playSongs([song]));
+  const el = h('li', { class: 'row', dataset: { id: song.id } },
+    h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title}${song.artist ? ` by ${song.artist}` : ''}`, onclick: start },
+      art(song),
+      h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title),
+        h('span', { class: 'row-sub' }, [song.artist, KIND[song.src]].filter(Boolean).join(' · ')))),
+    song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null,
+    heart(song),
+    iconButton('more', `More for ${song.title}`, () => songMenu(song, playlistId), { size: 20 }));
+  if (player.queue.current?.id === song.id) el.classList.add('current');
+  return el;
+}
+
+const rows = (songs, playlistId) => h('ul', { class: 'rows' }, songs.map((song, index) => row(song, { songs, index, playlistId })));
+
+function heart(song) {
+  const button = iconButton('heart', '', () => {
+    if (!isMine(song.id)) { addTo('mine', [song]); return toast('Added to My songs.'); }
+    if (song.src === 'file' && !state.playlists.some((p) => p.id !== 'mine' && p.songIds.includes(song.id))) return confirmFileDelete(song, 'mine');
+    removeFrom('mine', song.id);
+    toast('Removed from My songs.', { label: 'Undo', run: () => addTo('mine', [song]) });
+  }, { size: 20, class: 'heart' });
+  button.dataset.song = song.id;
+  paintHeart(button);
+  return button;
+}
+function paintHeart(button) {
+  const mine = isMine(button.dataset.song);
+  button.replaceChildren(icon(mine ? 'heartFull' : 'heart', 20));
+  button.classList.toggle('on', mine);
+  button.setAttribute('aria-label', mine ? 'Remove from My songs' : 'Add to My songs');
+  button.title = button.getAttribute('aria-label');
+}
+
+function confirmFileDelete(song, playlistId) {
+  sheet('Delete this song?', (close) => [
+    h('p', {}, `"${song.title}" is stored only in this browser. Removing it from its last playlist deletes the copy here. The original file on your device isn't touched.`),
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'button danger', onclick: () => { removeFrom(playlistId, song.id); close(); } }, 'Delete song'),
+      h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep it')),
+  ]);
+}
+
+function card(song, songs, index) {
+  return h('li', { class: 'card', dataset: { id: song.id } },
+    h('button', { type: 'button', class: 'card-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, index) },
+      art(song), h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist)),
+    iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 }));
+}
+
+const shelf = (title, note, songs) => h('section', { class: 'shelf' },
+  h('div', { class: 'shelf-head' }, h('h2', {}, title), note && h('p', {}, note)),
+  h('ul', { class: 'cards' }, songs.map((s, i) => card(s, songs, i))));
+
+function songMenu(song, playlistId) {
+  const item = (label, run) => h('button', { type: 'button', class: 'menu-item', onclick: run }, label);
+  sheet(song.title, (close) => {
+    const then = (fn) => () => { close(); fn(); };
+    return [
+      song.artist && h('p', { class: 'muted' }, song.artist),
+      h('div', { class: 'menu' },
+        item('Play next', then(() => queueSongs([song], true))),
+        item('Add to queue', then(() => queueSongs([song], false))),
+        item('Add to playlist…', () => pickPlaylist(song)),
+        item('Play similar songs', then(() => playSimilar(song))),
+        song.src === 'match' && item('Choose another version…', () => chooseVersion(song)),
+        song.src === 'match' && item('Find remixes…', then(() => go(`search?q=${encodeURIComponent(`${song.title} remix`)}`))),
+        playlistId && item('Remove from this playlist', then(() => {
+          const p = playlist(playlistId);
+          const lastCopy = song.src === 'file' && !state.playlists.some((x) => x !== p && x.songIds.includes(song.id));
+          if (lastCopy) return confirmFileDelete(song, playlistId);
+          removeFrom(playlistId, song.id);
+          toast(`Removed from ${p.name}.`, { label: 'Undo', run: () => addTo(playlistId, [song]) });
+        }))),
+    ];
+  });
+}
+
+function queueSongs(songs, next) {
+  const empty = !player.queue.current;
+  if (next) player.queue.playNext(songs); else player.queue.add(songs);
+  play.queueChanged();
+  if (empty) play.load();
+  else toast(next ? 'Plays next.' : 'Added to the queue.');
+}
+
+async function playSimilar(song) {
+  toast('Finding similar songs…');
+  const songs = await attempt(null, null, () => music.similar(song, 20));
+  if (songs?.length) play.playSongs([song, ...songs], 0);
+  else if (songs) toast('Nothing similar turned up for this one.');
+}
+
+function pickPlaylist(song) {
+  sheet('Add to playlist', (close) => {
+    const add = (p) => { toast(addTo(p.id, [song]) ? `Added to ${p.name}.` : `Already in ${p.name}.`); close(); };
+    const name = h('input', { type: 'text', placeholder: 'New playlist name', maxlength: '80', required: true, 'aria-label': 'New playlist name' });
+    return [
+      h('div', { class: 'menu' }, state.playlists.map((p) => h('button', { type: 'button', class: 'menu-item', onclick: () => add(p) }, p.name))),
+      h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); if (name.value.trim()) add(createPlaylist(name.value.trim())); } },
+        name, h('button', { class: 'button' }, 'Create')),
+    ];
+  });
+}
+
+// ================= choosing which recording plays =================
+
+function chooseVersion(song, reason = '') {
+  sheet('Choose a version', (close) => {
+    const results = h('div', {});
+    const use = (match) => {
+      setMatch(song.id, match);
+      close();
+      if (player.queue.current?.id === song.id) play.load(song);
+      else play.playSongs([song]);
+    };
+    const option = (s) => h('li', { class: 'row' }, h('button', { type: 'button', class: 'row-main', onclick: () => use({ src: s.src, ref: s.ref }) },
+      art(s), h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, s.title), h('span', { class: 'row-sub' }, `${s.artist} · ${KIND[s.src]}`))),
+    s.dur ? h('span', { class: 'row-dur' }, time(s.dur)) : null);
+
+    const q = h('input', { type: 'search', value: searchText(song), 'aria-label': 'Search for a version' });
+    const find = async () => {
+      results.replaceChildren(h('p', { class: 'muted' }, 'Searching…'));
+      const [videos, free] = await Promise.all([
+        music.hasKey() ? music.searchYouTube(q.value).catch((e) => { toast(e.message); return []; }) : [],
+        music.searchAudius(q.value, 8).catch(() => []),
+      ]);
+      const ranked = rank(song, videos.map((v) => ({ ...v, channel: v.artist })));
+      const all = [...ranked, ...free];
+      results.replaceChildren(all.length ? h('ul', { class: 'rows' }, all.map(option)) : h('p', { class: 'muted' }, 'Nothing found. Try different words, or paste a link below.'));
+    };
+    const link = h('input', { type: 'text', inputmode: 'url', placeholder: 'https://youtu.be/…', 'aria-label': 'YouTube link' });
+    find();
+    return [
+      h('p', {}, h('strong', {}, song.title), song.artist ? ` by ${song.artist}` : ''),
+      reason && h('p', { class: 'note' }, reason),
+      !music.hasKey() && h('p', { class: 'note' }, 'To find songs like this by itself, Flipside needs a free YouTube key. ', h('a', { href: '#settings', onclick: close }, 'Set it up once'), ', or paste a link for just this song.'),
+      h('form', { class: 'inline-form', onsubmit: (e) => {
+        e.preventDefault();
+        const target = parseLink(link.value);
+        if (target?.service === 'youtube' && target.kind === 'video') use({ src: 'youtube', ref: target.id });
+        else toast('Paste a link to one YouTube video.');
+      } }, link, h('button', { class: 'button' }, 'Use link')),
+      h('p', {}, h('a', { href: `https://www.youtube.com/results?search_query=${encodeURIComponent(searchText(song))}`, target: '_blank', rel: 'noopener' }, 'Look for it on YouTube')),
+      h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); find(); } }, q, h('button', { class: 'button quiet' }, 'Search')),
+      results,
+    ];
+  });
+}
+
+on('unmatched', ({ song, code, message }) => chooseVersion(song, code === 'no_key' ? '' : message));
+
+// ================= pages =================
+
+const page = (title, ...content) => [h('h1', {}, title), ...content];
+
+function home() {
+  const library = songsOf(playlist('mine')).length + state.playlists.slice(1).reduce((n, p) => n + p.songIds.length, 0);
+  const slot = h('div', { class: 'stack' });
+  const recent = state.history.map((x) => x.song);
+  fillHome(slot);
+  return [
+    library
+      ? h('header', { class: 'home-head' }, h('h1', {}, 'Home'),
+        h('button', { type: 'button', class: 'button', onclick: shuffleEverything }, icon('shuffle', 20), 'Shuffle all my songs'))
+      : h('section', { class: 'welcome' },
+        h('h1', {}, 'Bring your music over'),
+        h('p', {}, 'Paste a Spotify or YouTube playlist, add songs from your device, or search for something to play right now.'),
+        h('div', { class: 'actions' }, h('a', { class: 'button', href: '#add' }, 'Add music'), h('a', { class: 'button quiet', href: '#search' }, 'Search'))),
+    recent.length ? shelf('Played lately', '', recent.slice(0, 16)) : null,
+    slot,
+  ];
+}
+
+function shuffleEverything() {
+  const seen = new Set();
+  const all = state.playlists.flatMap(songsOf).filter((s) => !seen.has(s.id) && seen.add(s.id));
+  player.queue.setShuffle(true);
+  play.playSongs(all);
+}
+
+let homeCache = null;
+async function fillHome(slot, fresh = false) {
+  const key = `${state.settings.country}`;
+  if (fresh || !homeCache || homeCache.key !== key || Date.now() - homeCache.at > 3 * 3600e3 || (!homeCache.picks.songs.length && state.history.length)) {
+    if (!homeCache) slot.append(h('p', { class: 'muted' }, 'Finding music…'));
+    const [picks, top, free] = await Promise.all([
+      music.recommend().catch(() => ({ because: [], songs: [] })), music.chart().catch(() => []), music.trending().catch(() => []),
+    ]);
+    homeCache = { key, at: Date.now(), picks, top, free };
+  }
+  const { picks, top, free } = homeCache;
+  const refresh = h('button', { type: 'button', class: 'link', onclick: (e) => attempt(e.target, 'Finding…', () => fillHome(slot, true)) }, 'Show different songs');
+  slot.replaceChildren(...[
+    picks.songs.length && shelf('Picked for you', [`Because you play ${picks.because.join(', ')}. `, refresh], picks.songs),
+    top.length && shelf('Popular this week', `Most played in ${countryName(state.settings.country)}.`, top),
+    free.length && shelf('Full songs, no ads', 'Remixes and originals that artists share free on Audius.', free),
+    !top.length && !free.length && h('p', { class: 'muted' }, 'Couldn\'t load suggestions. Check your internet connection. Your own files still play.'),
+  ].filter(Boolean));
+}
+
+let searchRun = 0;
+function search(params) {
+  const q = params.get('q') || '';
+  const input = h('input', { type: 'search', value: q, placeholder: 'Song, artist, remix or link', 'aria-label': 'Search', enterkeyhint: 'search' });
+  const out = h('div', { class: 'results stack' });
+  if (q) runSearch(q, out); else out.append(h('p', { class: 'muted' }, 'Can\'t find a remix on Spotify? Search for it here.'));
+  if (!q) setTimeout(() => matchMedia('(min-width: 1000px)').matches && input.focus());
+  return page('Search',
+    h('form', { class: 'inline-form search-form', role: 'search', onsubmit: (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      if (parseLink(text)) return addText(text, e.submitter);
+      input.blur();
+      go(`search?q=${encodeURIComponent(text)}`);
+    } }, input, h('button', { class: 'button' }, 'Search')),
+    out);
+}
+
+async function runSearch(q, out) {
+  const run = ++searchRun;
+  out.append(h('p', { class: 'muted' }, 'Searching…'));
+  const words = q.toLowerCase().split(/\s+/);
+  const mine = Object.values(state.songs).filter((s) => words.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w))).slice(0, 8);
+  const problem = [];
+  const [songs, free] = await Promise.all([music.searchSongs(q), music.searchAudius(q, 12)].map((p) => p.catch((e) => { problem.push(e.message); return []; })));
+  if (run !== searchRun) return;
+  const block = (title, note, list) => list.length > 0 && h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, title), note && h('p', {}, note)), rows(list));
+  const yt = h('section', {});
+  const searchVideos = (e) => attempt(e.target, 'Searching…', async () => {
+    const list = await music.searchYouTube(q);
+    yt.replaceChildren(block('YouTube', '', list) || h('p', { class: 'muted' }, 'YouTube found nothing.'));
+  });
+  yt.append(h('div', { class: 'shelf-head' }, h('h2', {}, 'YouTube'), h('p', {}, 'Remakes, covers, live versions and everything else.')),
+    music.hasKey()
+      ? h('button', { type: 'button', class: 'button quiet', onclick: searchVideos }, `Search YouTube for "${q}"`)
+      : h('p', { class: 'note' }, 'Searching YouTube needs a free key. ', h('a', { href: '#settings' }, 'Set it up in Settings'), '. You can also paste any YouTube link in the search box.'));
+  out.replaceChildren(...[
+    block('In your playlists', '', mine),
+    block('Songs', '', songs.slice(0, 10)),
+    yt,
+    block('Full songs, no ads', 'Free on Audius, including fan remixes.', free),
+    !songs.length && !free.length && problem.length ? h('p', { class: 'note' }, problem[0]) : null,
+  ].filter(Boolean));
+}
+
+function library() {
+  const tile = (p) => {
+    const songs = songsOf(p);
+    return h('li', {}, h('a', { class: 'tile', href: `#playlist/${p.id}` },
+      art({ art: p.art || songs.find((s) => s.art)?.art, name: p.name }),
+      h('span', { class: 'row-title' }, p.name),
+      h('span', { class: 'row-sub' }, [plural(songs.length, 'song'), p.source && `syncs with ${SERVICE[p.source.service]}`].filter(Boolean).join(' · '))));
+  };
+  return page('Library',
+    h('div', { class: 'actions' },
+      h('a', { class: 'button', href: '#add' }, 'Add music'),
+      h('button', { type: 'button', class: 'button quiet', onclick: newPlaylist }, 'New playlist')),
+    h('ul', { class: 'tiles' }, state.playlists.map(tile)));
+}
+
+function nameSheet(title, value, action, done) {
+  sheet(title, (close) => {
+    const input = h('input', { type: 'text', value, maxlength: '80', required: true, 'aria-label': 'Playlist name' });
+    setTimeout(() => input.select());
+    return h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) { close(); done(input.value.trim()); } } }, input, h('button', { class: 'button' }, action));
+  });
+}
+const newPlaylist = () => nameSheet('New playlist', '', 'Create', (name) => go(`playlist/${createPlaylist(name).id}`));
+
+function playlistPage(id) {
+  const p = playlist(id);
+  if (!p) return page('Playlist not found', h('p', {}, h('a', { href: '#library' }, 'Back to your library')));
+  const songs = songsOf(p);
+  const linked = p.source && SERVICE[p.source.service];
+  const csv = fileInput('.csv,.txt,.tsv,text/csv,text/plain', false, ([file]) => attempt(null, null, async () => {
+    const { added } = await music.importList(file, p);
+    toast(added ? `Added ${plural(added, 'song')}.` : 'Every song in that file is already here.');
+  }));
+  const minutes = Math.round(songs.reduce((n, s) => n + (s.dur || 0), 0) / 60);
+  return [
+    h('header', { class: 'list-head' },
+      art({ art: p.art || songs.find((s) => s.art)?.art, name: p.name }, 'art big'),
+      h('div', {},
+        h('h1', {}, p.name),
+        h('p', { class: 'muted' }, [plural(songs.length, 'song'), minutes > 0 && (minutes >= 60 ? `${Math.floor(minutes / 60)} hr ${minutes % 60} min` : `${minutes} min`)].filter(Boolean).join(' · ')),
+        h('div', { class: 'actions' },
+          songs.length > 0 && h('button', { type: 'button', class: 'button', onclick: () => { player.queue.setShuffle(false); play.playSongs(songs, 0); } }, icon('play', 18), 'Play'),
+          songs.length > 0 && h('button', { type: 'button', class: 'button quiet', onclick: () => { player.queue.setShuffle(true); play.playSongs(songs); } }, icon('shuffle', 18), 'Shuffle'),
+          linked && h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Syncing…', async () => {
+            const n = await music.syncPlaylist(p);
+            toast(n ? `Added ${plural(n, 'new song')} from ${linked}.` : `Nothing new on ${linked}.`);
+          }) }, icon('sync', 18), 'Sync now'),
+          h('a', { class: 'button quiet', href: `#add?to=${p.id}` }, 'Add songs'),
+          p.id !== 'mine' && iconButton('more', 'Playlist options', () => playlistMenu(p))))),
+    linked && h('p', { class: 'sync-line' }, `New songs you add on ${linked} show up here while Flipside is open. Last checked ${ago(p.syncedAt)}.`),
+    p.source?.service === 'spotify' && p.total > p.shown && h('div', { class: 'note' },
+      h('p', {}, `This playlist has ${p.total} songs, but Spotify only shows other sites the first ${p.shown}. Songs past number ${p.shown} can't sync by themselves.`),
+      h('p', {}, 'For the rest, download the playlist as a CSV from ', h('a', { href: 'https://exportify.net', target: '_blank', rel: 'noopener' }, 'Exportify'), ' and add the file here. For new finds, keep a small Spotify playlist and link that one.'),
+      csv.label('Add the CSV file')),
+    songs.length ? rows(songs, p.id) : h('p', { class: 'muted' }, 'No songs yet. ', h('a', { href: `#add?to=${p.id}` }, 'Add some'), ' or use the heart on any song.'),
+  ];
+}
+
+function playlistMenu(p) {
+  sheet(p.name, (close) => h('div', { class: 'menu' },
+    h('button', { type: 'button', class: 'menu-item', onclick: () => { close(); queueSongs(songsOf(p), false); } }, 'Add all to queue'),
+    h('button', { type: 'button', class: 'menu-item', onclick: () => nameSheet('Rename playlist', p.name, 'Rename', (name) => updatePlaylist(p.id, { name })) }, 'Rename…'),
+    p.source && h('button', { type: 'button', class: 'menu-item', onclick: () => { close(); updatePlaylist(p.id, { source: null, seen: null }); toast('Syncing is off. The songs stay here.'); } }, 'Stop syncing'),
+    h('button', { type: 'button', class: 'menu-item danger', onclick: () => sheet(`Delete ${p.name}?`, (done) => [
+      h('p', {}, 'This deletes the playlist from Flipside. Songs that are only in this playlist go too, including any files you added from your device. Your playlists on Spotify or YouTube aren\'t touched.'),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button danger', onclick: () => { deletePlaylist(p.id); done(); go('library'); } }, 'Delete playlist'),
+        h('button', { type: 'button', class: 'button quiet', onclick: done }, 'Keep it')),
+    ]) }, 'Delete playlist…')));
+}
+
+function ago(at) {
+  const min = Math.round((Date.now() - (at || 0)) / 60000);
+  if (!at) return 'never';
+  if (min < 1) return 'just now';
+  if (min < 60) return `${plural(min, 'minute')} ago`;
+  if (min < 1440) return `${plural(Math.round(min / 60), 'hour')} ago`;
+  return new Date(at).toLocaleDateString();
+}
+
+// ----- adding music -----
+
+function fileInput(accept, multiple, use) {
+  const input = h('input', { type: 'file', accept, multiple, class: 'sr-only', onchange: async () => { const list = [...input.files]; input.value = ''; if (list.length) await use(list); } });
+  return { label: (text, cls = 'quiet') => h('label', { class: `button ${cls}` }, input, text) };
+}
+
+function addPage(params) {
+  const box = h('textarea', { rows: '4', id: 'paste', placeholder: 'https://open.spotify.com/playlist/…\nhttps://youtu.be/…\nArijit Singh - Tum Hi Ho', spellcheck: 'false' });
+  const target = h('select', { id: 'target' }, state.playlists.map((p) => h('option', { value: p.id }, p.name)));
+  target.value = playlist(params.get('to')) ? params.get('to') : 'mine';
+  const status = h('p', { class: 'muted', role: 'status' });
+  const audio = fileInput('audio/*,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wav', true, (list) => attempt(null, null, async () => {
+    status.textContent = `Adding ${plural(list.length, 'file')}…`;
+    navigator.storage?.persist?.();
+    try {
+      const { added, bad } = await music.importAudio(list, target.value);
+      status.textContent = `Added ${plural(added, 'song')} to ${playlist(target.value).name}.${bad.length ? ` This browser can't play: ${bad.join(', ')}.` : ''}`;
+    } catch (err) {
+      status.textContent = '';
+      throw err.name === 'QuotaExceededError' ? new Error('This browser is out of storage space. Delete some songs and try again.') : err;
+    }
+  }));
+  const csv = fileInput('.csv,.txt,.tsv,text/csv,text/plain', false, ([file]) => attempt(null, null, async () => {
+    const { playlist: p, added } = await music.importList(file);
+    toast(`Added ${plural(added, 'song')}.`);
+    go(`playlist/${p.id}`);
+  }));
+  return page('Add music',
+    h('section', { class: 'panel' },
+      h('h2', {}, h('label', { for: 'paste' }, 'Paste links or song names')),
+      h('p', { class: 'muted' }, 'A Spotify or YouTube playlist becomes a playlist here and keeps syncing. Single songs go one per line.'),
+      h('form', { onsubmit: (e) => { e.preventDefault(); addText(box.value, e.submitter, target.value); } }, box,
+        h('div', { class: 'actions' }, h('button', { class: 'button' }, 'Add'), h('label', { class: 'inline-label' }, 'Put single songs in ', target)))),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'Songs from this device'),
+      h('p', { class: 'muted' }, 'MP3, M4A, FLAC and more. They stay in this browser, work offline and have no ads.'),
+      h('div', { class: 'actions' }, audio.label('Choose songs', '')), status),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'A long Spotify playlist'),
+      h('p', { class: 'muted' }, 'Spotify only shows other sites the first 30 songs. To bring all of them, sign in at ', h('a', { href: 'https://exportify.net', target: '_blank', rel: 'noopener' }, 'Exportify'), ' (a separate free tool), export the playlist, then choose the CSV file here.'),
+      h('div', { class: 'actions' }, csv.label('Choose CSV file'))));
+}
+
+async function addText(text, button, to = 'mine') {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return toast('Paste a link or type a song name first.');
+  if (lines.length > 100) return toast('That\'s a lot at once. Add up to 100 lines at a time, or use a CSV file.');
+  await attempt(button, 'Adding…', async () => {
+    let added = 0, last = null, needsKey = false;
+    const failed = [];
+    const singles = [];
+    for (const line of lines) {
+      const link = parseLink(line);
+      if (!link && /^https?:\/\//i.test(line)) { failed.push('Only Spotify and YouTube links to a song or playlist work.'); continue; }
+      try {
+        if (!link) singles.push(...parseSongList(line));
+        else if (link.kind === 'playlist') {
+          const r = await music.importPlaylist(link);
+          added += r.added; last = r.playlist;
+        } else singles.push(await music.songFromLink(link));
+      } catch (err) {
+        if (err.code === 'no_key') needsKey = true;
+        else failed.push(err.message);
+      }
+    }
+    added += addTo(to, singles);
+    if (needsKey) toast('YouTube playlists need a free YouTube key.', { label: 'Set it up', run: () => go('settings') });
+    if (failed.length) toast(failed.length > 1 ? `${failed.length} lines didn't work. ${failed[0]}` : failed[0]);
+    if (added) toast(`Added ${plural(added, 'song')}.`);
+    else if (!failed.length && !needsKey) toast('You already have that.');
+    if (last || singles.length) go(`playlist/${last?.id || to}`);
+  });
+}
+
+// ----- settings -----
+
+const COUNTRIES = ['in', 'us', 'gb', 'ca', 'au', 'ae', 'pk', 'bd', 'np', 'lk', 'de', 'fr', 'es', 'it', 'nl', 'se', 'br', 'mx', 'jp', 'kr', 'id', 'ph', 'my', 'sg', 'za', 'ng', 'ke', 'nz', 'ie'];
+function countryName(code) {
+  try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(code.toUpperCase()); } catch { return code.toUpperCase(); }
+}
+
+function settings() {
+  const key = h('input', { type: 'password', id: 'yt-key', value: state.settings.ytKey, autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste your key' });
+  const list = [...new Set([state.settings.country, ...COUNTRIES])].sort((a, b) => countryName(a).localeCompare(countryName(b)));
+  const country = h('select', { id: 'country', onchange: () => setSetting('country', country.value) }, list.map((c) => h('option', { value: c }, countryName(c))));
+  country.value = state.settings.country;
+  const restoreInput = fileInput('.json,application/json', false, ([file]) => attempt(null, null, async () => {
+    toast(`Restored. ${plural(restore(await file.text()), 'song')} added.`);
+  }));
+  const out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  return page('Settings',
+    h('section', { class: 'panel' },
+      h('h2', {}, h('label', { for: 'yt-key' }, 'YouTube key')),
+      h('p', {}, music.hasKey() && !state.settings.ytKey ? 'This site already has a shared key, so you don\'t need your own.' : state.settings.ytKey ? 'Your key is saved. Songs from Spotify now find their YouTube version when you play them.' : 'Spotify doesn\'t let other sites play its songs, so Flipside plays the YouTube version. Finding it takes a free key from Google. You set it up once, with no card needed.'),
+      h('form', { class: 'inline-form', onsubmit: (e) => {
+        e.preventDefault();
+        const value = key.value.trim();
+        if (!value) { setSetting('ytKey', ''); return toast('Key removed.'); }
+        attempt(e.submitter, 'Checking…', async () => {
+          await music.api('youtube/check', {}, value);
+          setSetting('ytKey', value);
+          toast('Key works. You\'re all set.');
+          render();
+        });
+      } }, key, h('button', { class: 'button' }, 'Save key')),
+      h('details', { open: !music.hasKey() }, h('summary', {}, 'How to get a key'),
+        h('ol', { class: 'steps' },
+          h('li', {}, 'Open the ', out('https://console.cloud.google.com/projectcreate', 'Google Cloud console'), ', sign in and create a project. Any name works.'),
+          h('li', {}, 'Open the ', out('https://console.cloud.google.com/apis/library/youtube.googleapis.com', 'YouTube Data API v3 page'), ' and press Enable.'),
+          h('li', {}, 'Open ', out('https://console.cloud.google.com/apis/credentials', 'Credentials'), ', press Create credentials, then API key.'),
+          h('li', {}, 'Copy the key and paste it above.'))),
+      h('p', { class: 'muted' }, 'A key finds up to 100 new songs a day. Each song is looked up once and remembered. The key is kept in this browser.')),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'Suggestions'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.radio, onchange: (e) => setSetting('radio', e.target.checked) }), 'Keep playing similar songs when the queue runs out'),
+      h('p', {}, h('label', { class: 'inline-label' }, 'Show charts and search results for ', country))),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'Move to another device'),
+      h('p', { class: 'muted' }, 'Your playlists live in this browser. Save them to a file here, then open Flipside on your phone and load that file. Songs you added from your device and your YouTube key aren\'t in the file.'),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: saveBackup }, 'Save playlists to a file'), restoreInput.label('Load a file'))),
+    h('section', { class: 'panel' },
+      h('h2', {}, 'About ads'),
+      h('p', {}, 'Flipside has no ads. Audius songs and your own files never have any. YouTube videos play in YouTube\'s own player, and YouTube may show its ads there. Flipside can\'t remove those, and YouTube pauses when your phone screen locks.')));
+}
+
+function saveBackup() {
+  const url = URL.createObjectURL(new Blob([backup()], { type: 'application/json' }));
+  h('a', { href: url, download: `flipside-${new Date().toISOString().slice(0, 10)}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ================= moving between pages =================
+
+const TABS = [['home', 'Home', 'home'], ['search', 'Search', 'search'], ['library', 'Library', 'library'], ['add', 'Add', 'add'], ['settings', 'Settings', 'settings']];
+const go = (path) => { if (location.hash === `#${path}`) render(); else location.hash = path; };
+
+function route() {
+  const [path, query] = location.hash.slice(1).split('?');
+  const [name, id] = (path || 'home').split('/');
+  return { name, id, params: new URLSearchParams(query) };
+}
+
+function render() {
+  const { name, id, params } = route();
+  const views = { home, search: () => search(params), library, add: () => addPage(params), settings, playlist: () => playlistPage(id) };
+  main.dataset.page = name;
+  main.replaceChildren(...[(views[name] || home)()].flat(Infinity).filter(Boolean));
+  paintNav();
+}
+
+function paintNav() {
+  const { name, id } = route();
+  $('tabs').replaceChildren(...TABS.map(([path, label, glyph]) =>
+    h('a', { href: `#${path}`, 'aria-current': (name === path || (path === 'library' && name === 'playlist')) && 'page' }, icon(glyph), h('span', {}, label))));
+  $('side-lists').replaceChildren(h('h2', {}, 'Playlists'),
+    ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, 'aria-current': id === p.id && 'page' }, p.name)));
+}
+
+addEventListener('hashchange', () => { closePlayer(); $('sheet').close(); render(); scrollTo(0, 0); });
+
+on('library', () => {
+  const { name } = route();
+  if (name === 'library' || name === 'playlist') render(); else paintNav();
+  document.querySelectorAll('.heart').forEach(paintHeart);
+});
+on('toast', (message) => toast(message));
+on('storage-error', () => toast('This browser won\'t let Flipside save. Private windows often block it, so your playlists may not be here next time.'));
+
+// ================= the player =================
+
+const shuffleButton = iconButton('shuffle', 'Shuffle', () => { player.queue.setShuffle(!player.queue.shuffle); play.queueChanged(); });
+const repeatButton = iconButton('repeat', 'Repeat', () => {
+  const order = ['off', 'all', 'one'];
+  player.queue.repeat = order[(order.indexOf(player.queue.repeat) + 1) % 3];
+  play.queueChanged();
+});
+const bigPlay = h('button', { type: 'button', class: 'big-play', onclick: play.toggle });
+$('controls').append(shuffleButton, iconButton('prev', 'Previous', play.previous, { size: 28 }), bigPlay, iconButton('next', 'Next', play.next, { size: 28 }), repeatButton);
+$('collapse').append(icon('down', 26));
+$('vol-icon').append(icon('volume', 20));
+
+const miniPlay = h('button', { type: 'button', class: 'icon mini', onclick: play.toggle });
+function paintNow() {
+  const song = player.queue.current;
+  document.body.classList.toggle('has-song', Boolean(song));
+  document.title = song && player.playing ? `${song.title} · Flipside` : 'Flipside';
+  $('cover').replaceChildren(art(song || { art: `${location.origin}/icons/icon.svg` }, 'art huge'));
+  $('now').replaceChildren(...(song
+    ? [h('button', { type: 'button', class: 'now-text', onclick: openPlayer, 'aria-label': `${song.title}. Open player` },
+      art(song), h('span', {}, h('span', { class: 'now-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
+    heart(song), iconButton('more', 'More for this song', () => songMenu(song), { size: 20, class: 'full-only' }), miniPlay, iconButton('next', 'Next', play.next, { class: 'mini' })]
+    : [h('p', { class: 'muted' }, 'Nothing playing yet. Pick a song to start.')]));
+  document.querySelectorAll('.row[data-id], .card[data-id]').forEach((el) => el.classList.toggle('current', el.dataset.id === song?.id));
+}
+
+function paintState() {
+  const { playing, loading, engine } = player;
+  for (const [button, size] of [[bigPlay, 30], [miniPlay, 26]]) {
+    button.replaceChildren(icon(playing ? 'pause' : 'play', size));
+    button.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    button.classList.toggle('loading', loading);
+  }
+  $('player').dataset.engine = engine || 'none';
+  $('player').classList.toggle('playing', playing);
+  const song = player.queue.current;
+  document.title = song && playing ? `${song.title} · Flipside` : 'Flipside';
+}
+
+let dragging = false;
+function paintTime() {
+  const { time: at, dur } = play.position();
+  if (!dragging) $('seek').value = dur ? (at / dur) * 1000 : 0;
+  const shown = dragging ? ($('seek').value / 1000) * dur : at;
+  $('seek').style.setProperty('--fill', `${$('seek').value / 10}%`);
+  $('player').style.setProperty('--progress', `${$('seek').value / 10}%`);
+  $('time').textContent = time(shown);
+  $('dur').textContent = time(dur);
+  $('seek').setAttribute('aria-valuetext', `${time(shown)} of ${time(dur)}`);
+}
+$('seek').addEventListener('input', () => { dragging = true; paintTime(); });
+$('seek').addEventListener('change', () => { dragging = false; play.seek(($('seek').value / 1000) * play.position().dur); paintTime(); });
+setInterval(() => document.hidden || paintTime(), 500);
+
+$('volume').addEventListener('input', (e) => { play.setVolume(Number(e.target.value)); e.target.style.setProperty('--fill', `${e.target.value}%`); });
+
+function paintQueue() {
+  const q = player.queue;
+  shuffleButton.classList.toggle('on', q.shuffle);
+  shuffleButton.setAttribute('aria-pressed', q.shuffle);
+  repeatButton.classList.toggle('on', q.repeat !== 'off');
+  repeatButton.dataset.mode = q.repeat;
+  const label = { off: 'Repeat is off', all: 'Repeating the queue', one: 'Repeating this song' }[q.repeat];
+  repeatButton.setAttribute('aria-label', label);
+  repeatButton.title = label;
+
+  const upcoming = q.upcoming;
+  const list = h('ul', { class: 'queue-list' }, upcoming.slice(0, 150).map((item, i) => {
+    const { song, qid } = item;
+    return h('li', { class: 'queue-row', dataset: { qid } },
+      h('button', { type: 'button', class: 'grip', 'aria-label': `Move ${song.title}. Use the up and down arrow keys.`, onpointerdown: startDrag, onkeydown: (e) => {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        q.move(qid, Math.max(0, i + step));
+        play.queueChanged();
+        document.querySelector(`[data-qid="${qid}"] .grip`)?.focus();
+      } }, icon('grip', 18)),
+      h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title}`, onclick: () => play.jump(qid) }, art(song),
+        h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, song.auto && 'Suggested'].filter(Boolean).join(' · ')))),
+      iconButton('close', `Remove ${song.title} from the queue`, () => { q.remove(qid); play.queueChanged(); }, { size: 18 }));
+  }));
+  $('queue').replaceChildren(
+    h('div', { class: 'queue-head' }, h('h2', {}, 'Up next'), upcoming.length > 0 && h('button', { type: 'button', class: 'link', onclick: () => { q.clearUpcoming(); play.queueChanged(); } }, 'Clear')),
+    upcoming.length ? list : h('p', { class: 'muted' }, state.settings.radio && q.current ? 'The queue is empty.' : 'Songs you add to the queue show up here.'),
+    upcoming.length > 150 && h('p', { class: 'muted' }, `And ${plural(upcoming.length - 150, 'more song')}.`));
+}
+
+function startDrag(e) {
+  const grip = e.currentTarget, item = grip.closest('li'), list = item.parentElement;
+  if (e.button) return;
+  grip.setPointerCapture(e.pointerId);
+  item.classList.add('dragging');
+  const move = (ev) => {
+    for (const other of list.children) {
+      if (other === item) continue;
+      const box = other.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      const isBefore = other.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING;
+      if (isBefore && ev.clientY < middle) { list.insertBefore(item, other); grip.setPointerCapture(ev.pointerId); break; }
+      if (!isBefore && ev.clientY > middle) { other.after(item); grip.setPointerCapture(ev.pointerId); }
+    }
+  };
+  const end = () => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', end);
+    document.removeEventListener('pointercancel', end);
+    item.classList.remove('dragging');
+    player.queue.move(item.dataset.qid, [...list.children].indexOf(item));
+    play.queueChanged();
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+}
+
+const small = matchMedia('(max-width: 999px)');
+function openPlayer() {
+  if (!small.matches || document.body.classList.contains('player-open')) return;
+  document.body.classList.add('player-open');
+  history.pushState({ player: true }, '');
+}
+function closePlayer() { document.body.classList.remove('player-open'); }
+$('collapse').addEventListener('click', () => (history.state?.player ? history.back() : closePlayer()));
+addEventListener('popstate', closePlayer);
+
+on('song', () => { paintNow(); paintState(); });
+on('queue', () => { paintQueue(); paintNow(); });
+on('player', paintState);
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select, button, a, dialog, summary') || e.ctrlKey || e.metaKey || e.altKey) return;
+  const { time: at } = play.position();
+  const keys = { ' ': play.toggle, ArrowRight: () => play.seek(at + 10), ArrowLeft: () => play.seek(Math.max(0, at - 10)), n: play.next, p: play.previous, s: () => shuffleButton.click() };
+  if (keys[e.key] && player.queue.current) { e.preventDefault(); keys[e.key](); }
+});
+
+// ================= keeping linked playlists in step =================
+
+let lastSync = 0;
+let syncing = false;
+async function syncAll() {
+  if (syncing || document.hidden || Date.now() - lastSync < 2 * 60e3) return;
+  syncing = true;
+  lastSync = Date.now();
+  for (const p of state.playlists.filter((x) => x.source)) {
+    if (p.source.service === 'youtube' && !music.hasKey()) continue;
+    try {
+      const n = await music.syncPlaylist(p);
+      if (n) toast(`${plural(n, 'new song')} from ${SERVICE[p.source.service]} in ${p.name}.`);
+    } catch (err) {
+      console.warn('Sync', p.name, err.message);
+    }
+  }
+  syncing = false;
+}
+
+// ================= start =================
+
+await loadStore();
+await Promise.all([play.restoreSession(), music.checkServer()]);
+$('volume').value = state.settings.volume;
+$('volume').style.setProperty('--fill', `${state.settings.volume}%`);
+render();
+paintQueue();
+paintNow();
+paintState();
+paintTime();
+syncAll();
+setInterval(syncAll, 5 * 60e3);
+document.addEventListener('visibilitychange', syncAll);
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
