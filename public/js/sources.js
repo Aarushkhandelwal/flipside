@@ -2,7 +2,7 @@
 // A song: { id, src: 'youtube' | 'audius' | 'file' | 'match', ref, title, artist, art, dur }
 // 'match' songs (from Spotify, charts, CSV files) are names only; a recording is found when they first play.
 
-import { state, setMatch, addTo, playlist, updatePlaylist, createPlaylist, newId, files } from './store.js';
+import { state, emit, setMatch, addTo, playlist, updatePlaylist, createPlaylist, newId, files } from './store.js';
 import { songKey, parseSongList, fromFileName, readId3 } from './parse.js';
 import { rank, searchText } from './match.js';
 import { shuffled } from './queue.js';
@@ -79,12 +79,35 @@ export async function resolve(song) {
       return { src: 'youtube', ref: saved.ref };
     }
   }
-  if (!hasKey()) throw Object.assign(new Error('This song needs a YouTube match.'), { code: 'no_key' });
-  const videos = rank(song, await youtube.search(searchText(song), key()));
-  if (!videos.length) throw Object.assign(new Error(`YouTube has nothing for "${song.title}".`), { code: 'none' });
-  const match = { src: 'youtube', ref: videos[0].vid, alts: videos.slice(1, 6).map((v) => v.vid) };
-  setMatch(song.id, match);
-  return match;
+  if (!hasKey()) return withoutKey(song);
+  try {
+    const videos = rank(song, await youtube.search(searchText(song), key()));
+    if (videos.length) {
+      const match = { src: 'youtube', ref: videos[0].vid, alts: videos.slice(1, 6).map((v) => v.vid) };
+      setMatch(song.id, match);
+      return match;
+    }
+  } catch (err) {
+    if (!['quota', 'bad_key', 'youtube_error'].includes(err.code)) throw err;
+    emit('toast', err.message);
+  }
+  return withoutKey(song);
+}
+
+/** Something to hear right away: Spotify's own player for its songs, or Apple's 30-second preview. Never saved, so a better match can replace it. */
+async function withoutKey(song) {
+  return song.id.startsWith('sp:') ? { src: 'spotify', ref: song.id.slice(3) } : applePreview(song);
+}
+
+export async function applePreview(song) {
+  const query = song.id.startsWith('it:')
+    ? `lookup?${new URLSearchParams({ id: song.id.slice(3), country: state.settings.country })}`
+    : `search?${new URLSearchParams({ term: searchText(song), media: 'music', entity: 'song', limit: 5, country: state.settings.country })}`;
+  const { results = [] } = await readJson(`https://itunes.apple.com/${query}`);
+  const wanted = songKey(song);
+  const hit = results.find((r) => r.previewUrl && (song.id.startsWith('it:') || songKey({ title: r.trackName, artist: r.artistName }) === wanted));
+  if (hit) return { src: 'preview', ref: hit.previewUrl };
+  throw Object.assign(new Error(`Couldn't find "${song.title}" by itself.`), { code: 'none' });
 }
 
 /** When a video won't play here, move on to the next best one. */

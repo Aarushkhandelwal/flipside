@@ -1,16 +1,18 @@
 // Plays the queue through one of two engines: an <audio> element (Audius and uploaded files)
-// or YouTube's own embedded player, which YouTube requires to stay visible while it plays.
+// or the official YouTube and Spotify players, which have to stay visible while they play.
 
 import { Queue } from './queue.js';
 import { state, kv, files, emit, remember, setSetting } from './store.js';
-import { resolve, nextAlternative, audiusUrl, similar } from './sources.js';
+import { youtubeApi, spotifyApi } from './embed.js';
+import { resolve, applePreview, nextAlternative, audiusUrl, similar } from './sources.js';
 
 const audio = new Audio();
 audio.preload = 'auto';
 
 export const player = {
   queue: new Queue(),
-  engine: null, // 'audio' | 'youtube'
+  engine: null, // 'audio' | 'youtube' | 'spotify'
+  preview: false, // only 30 seconds of this song are available
   playing: false,
   loading: false,
   loadedId: null, // song currently loaded in an engine
@@ -46,11 +48,11 @@ function setPlaying(playing, loading = false) {
 
 // ---- YouTube ----
 function youtubePlayer(vid) {
-  ytReady ||= new Promise((resolve, reject) => {
-    const fail = () => { ytReady = null; reject(Object.assign(new Error('Couldn\'t load the YouTube player. Check your internet or ad blocker.'), { code: 'offline' })); };
-    const timeout = setTimeout(fail, 15000);
-    const create = () => {
-      yt = new window.YT.Player('yt', {
+  ytReady ||= (async () => {
+    const YT = await youtubeApi();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(Object.assign(new Error('The YouTube player didn\'t start. Try again.'), { code: 'offline' })), 15000);
+      yt = new YT.Player('yt', {
         width: '100%', height: '100%', videoId: vid,
         playerVars: { playsinline: 1, rel: 0, origin: location.origin },
         events: {
@@ -60,15 +62,50 @@ function youtubePlayer(vid) {
           onAutoplayBlocked: () => { ytStarting = false; setPlaying(false); emit('toast', 'Tap the video to start it.'); },
         },
       });
-    };
-    if (window.YT?.Player) return create();
-    window.onYouTubeIframeAPIReady = create;
-    const s = document.createElement('script');
-    s.src = 'https://www.youtube.com/iframe_api';
-    s.onerror = () => { s.remove(); clearTimeout(timeout); fail(); };
-    document.head.append(s);
-  });
+    });
+  })().catch((err) => { ytReady = null; throw err; });
   return ytReady;
+}
+
+// ---- Spotify ----
+let spotify = null;
+let spotifyReady = () => {};
+let spotifyAt = { uri: '', time: 0, dur: 0, done: false };
+
+async function loadSpotify(id, isCurrent) {
+  const uri = `spotify:track:${id}`;
+  const api = await spotifyApi();
+  if (!isCurrent()) return;
+  spotifyAt = { uri, time: 0, dur: 0, done: false };
+  const ready = new Promise((r) => { spotifyReady = r; setTimeout(r, 6000); });
+  if (spotify) spotify.loadUri(uri);
+  else {
+    const spot = document.createElement('div');
+    document.getElementById('spotify').replaceChildren(spot);
+    await new Promise((made) => api.createController(spot, { uri, width: '100%', height: 152 }, (c) => {
+      spotify = c;
+      c.addListener('ready', () => spotifyReady());
+      c.addListener('playback_update', onSpotifyUpdate);
+      made();
+    }));
+  }
+  await ready;
+  if (!isCurrent()) return;
+  spotify.play();
+  setTimeout(() => {
+    if (isCurrent() && player.engine === 'spotify' && player.loading) { setPlaying(false); emit('toast', 'Press play in the Spotify player to start.'); }
+  }, 7000);
+}
+
+function onSpotifyUpdate({ data }) {
+  if (player.engine !== 'spotify' || spotifyAt.done || (data.playingURI && data.playingURI !== spotifyAt.uri)) return;
+  spotifyAt.time = data.position / 1000;
+  spotifyAt.dur = data.duration / 1000;
+  // Signed-out listeners get a 30-second clip; the song's real length gives that away.
+  player.preview = spotifyAt.dur > 0 && spotifyAt.dur < 31 && (player.queue.current?.dur || 0) > 40;
+  if (data.duration > 0 && data.position >= data.duration - 60) { spotifyAt.done = true; ended(); return; }
+  if (!data.isPaused) failures = 0;
+  if (player.playing === data.isPaused || player.loading !== data.isBuffering) setPlaying(!data.isPaused, data.isBuffering);
 }
 
 function onYouTubeState({ data }) {
@@ -106,6 +143,7 @@ audio.onerror = () => {
 function stopEngines() {
   if (yt?.stopVideo && player.engine === 'youtube') yt.stopVideo();
   if (player.engine === 'audio') audio.pause();
+  if (player.engine === 'spotify') spotify?.pause();
 }
 
 function failed(song, message) {
@@ -122,6 +160,7 @@ export async function load(song = player.queue.current, source = null) {
   stopEngines();
   player.engine = null;
   player.loadedId = null;
+  player.preview = false;
   setPlaying(false, true);
   emit('song', song);
   try {
@@ -135,8 +174,13 @@ export async function load(song = player.queue.current, source = null) {
       if (mine !== token) return;
       p.setVolume(state.settings.volume);
       p.loadVideoById(source.ref);
+    } else if (source.src === 'spotify') {
+      player.engine = 'spotify';
+      update();
+      await loadSpotify(source.ref, () => mine === token);
     } else {
-      let url = audiusUrl(source.ref);
+      let url = source.src === 'preview' ? source.ref : audiusUrl(source.ref);
+      player.preview = source.src === 'preview';
       if (source.src === 'file') {
         const file = await files.get(source.ref).catch(() => null);
         if (mine !== token) return;
@@ -158,8 +202,14 @@ export async function load(song = player.queue.current, source = null) {
     if (mine !== token || err.name === 'AbortError') return;
     if (err.name === 'NotAllowedError') { player.loadedId = song.id; setPlaying(false); emit('toast', 'Press play to start.'); return; }
     if (err.name === 'NotSupportedError') return; // audio.onerror reports it
+    if (source?.src === 'spotify') { // Spotify's player didn't load; Apple may still have a preview
+      const other = await applePreview(song).catch(() => null);
+      if (mine !== token) return;
+      if (other) { load(song, other); return; }
+    }
+    player.engine = null;
     setPlaying(false);
-    if (['no_key', 'bad_key', 'quota', 'none'].includes(err.code)) emit('unmatched', { song, code: err.code, message: err.message });
+    if (err.code === 'none') emit('unmatched', { song, code: err.code, message: err.message });
     else emit('toast', err.message);
   }
 }
@@ -203,6 +253,7 @@ export function toggle() {
   if (!song) return;
   if (player.loadedId !== song.id) { if (!player.loading) { failures = 0; load(song); } return; }
   if (player.engine === 'youtube') player.playing ? yt.pauseVideo() : yt.playVideo();
+  else if (player.engine === 'spotify') { if (spotifyAt.done) load(song); else player.playing ? spotify.pause() : spotify.resume(); }
   else player.playing ? audio.pause() : audio.play().catch(() => {});
 }
 export function next() {
@@ -223,6 +274,7 @@ export function jump(qid) {
 export function seek(time) {
   if (player.engine === 'youtube') yt?.seekTo?.(time, true);
   else if (player.engine === 'audio') audio.currentTime = time;
+  else if (player.engine === 'spotify') { spotifyAt.time = time; spotify?.seek(Math.floor(time)); }
 }
 export function setVolume(value) {
   audio.volume = value / 100;
@@ -232,6 +284,7 @@ export function setVolume(value) {
 export function position() {
   if (player.loadedId) {
     if (player.engine === 'youtube' && yt?.getCurrentTime) return { time: yt.getCurrentTime() || 0, dur: yt.getDuration() || 0 };
+    if (player.engine === 'spotify') return { time: spotifyAt.time, dur: spotifyAt.dur };
     if (player.engine === 'audio') return { time: audio.currentTime, dur: Number.isFinite(audio.duration) ? audio.duration : 0 };
   }
   return { time: 0, dur: player.queue.current?.dur || 0 };

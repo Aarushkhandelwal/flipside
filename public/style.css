@@ -66,6 +66,7 @@ main { position: relative; padding: calc(24px + env(safe-area-inset-top)) 16px 3
 body { padding-bottom: var(--tabs); }
 body.has-song { padding-bottom: calc(var(--tabs) + 84px); }
 body:has(#player[data-engine=youtube]) { padding-bottom: calc(var(--tabs) + 84px + max(200px, min(54vw, 270px))); }
+body:has(#player[data-engine=spotify]) { padding-bottom: calc(var(--tabs) + 280px); }
 .brand, .side-lists { display: none; }
 #nav { position: fixed; inset: auto 0 0; z-index: 3; height: var(--tabs); padding-bottom: env(safe-area-inset-bottom); background: #000; }
 .tabs { display: flex; height: 58px; }
@@ -164,6 +165,11 @@ summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 #player .seek, #player .controls, #player .queue, #player .volume, #player .cover, .collapse, .full-only { display: none; }
 .video { display: none; }
 #player[data-engine=youtube] .video { display: block; background: #000; width: 100%; height: max(200px, min(54vw, 270px)); }
+.spotify { display: none; }
+#player[data-engine=spotify] .spotify { display: block; height: 152px; padding: 6px 6px 0; box-sizing: content-box; }
+.spotify iframe { display: block; width: 100%; height: 152px; border: 0; border-radius: 12px; color-scheme: light; }
+.preview-note { padding: 0 14px 12px; font-size: .9rem; color: #d6d6dc; }
+.preview-note[hidden] { display: none; }
 .video iframe { display: block; width: 100%; height: 100%; border: 0; }
 .now { display: flex; align-items: center; height: 72px; padding: 0 6px; }
 .now-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px; }
@@ -209,7 +215,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
   .player-open #player .glow { height: 78dvh; }
   .player-open .collapse { display: grid; margin-inline: 0 auto !important; color: var(--ink); }
   .player-open #player[data-engine=youtube] .stage { max-width: none; margin-inline: -20px; position: sticky; top: calc(-8px - env(safe-area-inset-top)); z-index: 2; }
-  .player-open #player:not([data-engine=youtube]) .cover { display: grid; justify-items: center; padding: 8px 0 16px; }
+  .player-open #player[data-engine=spotify] .stage { max-width: none; margin-inline: -14px; }
+  .player-open .preview-note { padding: 0 0 10px; }
+  .player-open #player:not([data-engine=youtube], [data-engine=spotify]) .cover { display: grid; justify-items: center; padding: 8px 0 16px; }
   .player-open .cover .art { width: min(100%, 40dvh); }
   .player-open .mini, .player-open .now .art { display: none; }
   .player-open .full-only { display: inline-grid; }
@@ -229,7 +237,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 
 /* ---- computers ---- */
 @media (min-width: 1000px) {
-  body, body.has-song, body:has(#player[data-engine=youtube]) { padding: 0; }
+  body, body.has-song, body:has(#player:is([data-engine=youtube], [data-engine=spotify])) { padding: 0; }
   body { display: grid; grid-template-columns: 236px minmax(0, 1fr) 388px; height: 100dvh; overflow: hidden; }
   #nav { position: static; height: auto; padding: 26px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 26px; scrollbar-width: none; }
   .brand { display: flex; gap: 10px; align-items: center; padding: 0 10px; font: 800 1.5rem var(--head); letter-spacing: -.035em; color: var(--ink); text-decoration: none; }
@@ -261,7 +269,10 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
   #player .glow { height: 560px; }
   .stage { margin-inline: -20px; }
   #player[data-engine=youtube] .video { height: 212px; }
-  #player:not([data-engine=youtube]) .cover { display: grid; justify-items: center; padding: 24px 20px 4px; }
+  #player:not([data-engine=youtube], [data-engine=spotify]) .cover { display: grid; justify-items: center; padding: 24px 20px 4px; }
+  #player[data-engine=spotify] .spotify { padding: 12px 12px 0; }
+  #player[data-engine=spotify] .volume { display: none; }
+  .preview-note { padding: 0 0 8px; }
   .cover .art.huge { width: min(296px, 36dvh); }
   .now { height: auto; padding: 18px 0 8px; }
   .now-text { padding: 0; cursor: default; }

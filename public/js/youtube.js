@@ -55,6 +55,7 @@ export async function search(q, key) {
 }
 
 export async function playlist(id, key) {
+  if (!key) return playlistWithoutKey(id);
   const head = await ask('playlists', { part: 'snippet,contentDetails', id }, key);
   const info = head.items?.[0];
   if (!info) throw problem('not_found', 'YouTube can\'t find that playlist. If it\'s private, set it to Unlisted or Public.');
@@ -69,6 +70,26 @@ export async function playlist(id, key) {
     name: info.snippet.title, art: info.snippet.thumbnails?.medium?.url || '', total: info.contentDetails.itemCount, shown: ids.length,
     songs: await details([...new Set(ids)], key),
   };
+}
+
+/** Slower and capped at 200 videos, but needs no setup. */
+async function playlistWithoutKey(id) {
+  const { playlistIds } = await import('./embed.js');
+  const [ids, info] = await Promise.all([
+    playlistIds(id),
+    fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/playlist?list=${id}`)}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+  ]);
+  if (!ids.length) throw problem('not_found', 'YouTube can\'t open that playlist. If it\'s private, set it to Unlisted or Public.');
+  const unique = [...new Set(ids)];
+  const songs = new Array(unique.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (next < unique.length) {
+      const i = next++;
+      songs[i] = await video(unique[i]).catch(() => null);
+    }
+  }));
+  return { name: info.title || 'YouTube playlist', art: info.thumbnail_url || '', total: ids.length, shown: ids.length, songs: songs.filter(Boolean) };
 }
 
 /** One video's name. Works without a key. */

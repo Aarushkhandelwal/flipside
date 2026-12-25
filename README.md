@@ -30,18 +30,23 @@ npm start
 
 Then open <http://localhost:3000>. It also prints an address for phones on the same Wi-Fi, but YouTube blocks many official music videos at addresses made only of numbers, so use the online version on a phone.
 
-## First-time setup: the YouTube key
+## What plays, and what needs setup
 
-Spotify doesn't let other sites play its songs, so Flipside plays the YouTube version of each one. To find that version by itself it needs a free key from Google. The steps are in the app under **Settings**. The key stays in your browser and is only sent to Google.
+| Music | Without any setup |
+|---|---|
+| YouTube playlists and links | Full songs |
+| Audius, and songs from your device | Full songs, no ads |
+| Spotify playlists | Spotify's own player: 30-second previews, or usually full songs when you're signed in to Spotify in the same browser |
+| Search results, charts, CSV lists | 30-second previews |
 
-These work without a key: single YouTube links, songs from your device, and everything from Audius.
+Adding a free YouTube key once (steps in **Settings**) makes everything in the last two rows find and play its full YouTube version. The key stays in your browser and is only sent to Google.
 
 ## What it does
 
 | | |
 |---|---|
 | **Spotify playlists** | Paste a public playlist's link. New songs are added while Flipside is open (checked on opening and every 5 minutes). |
-| **YouTube playlists** | Same, with a link to a public or unlisted playlist. Needs the key. |
+| **YouTube playlists** | Same, with a link to a public or unlisted playlist. No key needed for the first 200 songs. |
 | **Your own songs** | Add MP3, M4A, FLAC and other files. They stay in your browser. |
 | **Remixes and remakes** | Search Audius (free, full songs) and YouTube, or choose a different version from a Spotify song's menu. |
 | **Queue** | Play next, add to queue, drag to reorder. |
@@ -63,6 +68,6 @@ This is a personal project. Before opening it to the public, check the terms of 
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
 - `api/`: three small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
 - `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

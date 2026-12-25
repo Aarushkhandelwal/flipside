@@ -140,7 +140,7 @@ function pickPlaylist(song) {
 // ================= choosing which recording plays =================
 
 function chooseVersion(song, reason = '') {
-  sheet('Choose a version', (close) => {
+  sheet(music.hasKey() ? 'Choose a version' : 'Get the full song', (close) => {
     const results = h('div', {});
     const use = (match) => {
       setMatch(song.id, match);
@@ -168,7 +168,11 @@ function chooseVersion(song, reason = '') {
     return [
       h('p', {}, h('strong', {}, song.title), song.artist ? ` by ${song.artist}` : ''),
       reason && h('p', { class: 'note' }, reason),
-      !music.hasKey() && h('p', { class: 'note' }, 'To find songs like this by itself, Flipside needs a free YouTube key. ', h('a', { href: '#settings', onclick: close }, 'Set it up once'), ', or paste a link for just this song.'),
+      !music.hasKey() && h('div', { class: 'note' },
+        h('p', {}, h('strong', {}, 'To hear full songs:')),
+        song.id.startsWith('sp:') && h('p', {}, h('a', { href: 'https://accounts.spotify.com/login', target: '_blank', rel: 'noopener' }, 'Sign in to Spotify'), ' in this same browser, then reload Flipside. Spotify then usually plays the whole song.'),
+        h('p', {}, h('a', { href: '#settings', onclick: close }, 'Add a free YouTube key'), ' once, and every song finds its full version by itself.'),
+        h('p', {}, 'Or paste a YouTube link for just this song.')),
       h('form', { class: 'inline-form', onsubmit: (e) => {
         e.preventDefault();
         const target = parseLink(link.value);
@@ -182,7 +186,7 @@ function chooseVersion(song, reason = '') {
   });
 }
 
-on('unmatched', ({ song, code, message }) => chooseVersion(song, code === 'no_key' ? '' : message));
+on('unmatched', ({ song, message }) => chooseVersion(song, message));
 
 // ================= pages =================
 
@@ -435,7 +439,7 @@ async function addText(text, button, to = 'mine') {
   if (!lines.length) return toast('Paste a link or type a song name first.');
   if (lines.length > 100) return toast('That\'s a lot at once. Add up to 100 lines at a time, or use a CSV file.');
   await attempt(button, 'Adding…', async () => {
-    let added = 0, last = null, needsKey = false;
+    let added = 0, last = null;
     const failed = [];
     const singles = [];
     for (const line of lines) {
@@ -448,15 +452,13 @@ async function addText(text, button, to = 'mine') {
           added += r.added; last = r.playlist;
         } else singles.push(await music.songFromLink(link));
       } catch (err) {
-        if (err.code === 'no_key') needsKey = true;
-        else failed.push(err.message);
+        failed.push(err.message);
       }
     }
     added += addTo(to, singles);
-    if (needsKey) toast('YouTube playlists need a free YouTube key.', { label: 'Set it up', run: () => go('settings') });
     if (failed.length) toast(failed.length > 1 ? `${failed.length} lines didn't work. ${failed[0]}` : failed[0]);
     if (added) toast(`Added ${plural(added, 'song')}.`);
-    else if (!failed.length && !needsKey) toast('You already have that.');
+    else if (!failed.length) toast('You already have that.');
     if (last || singles.length) go(`playlist/${last?.id || to}`);
   });
 }
@@ -480,7 +482,7 @@ function settings() {
   return page('Settings',
     h('section', { class: 'panel' },
       h('h2', {}, h('label', { for: 'yt-key' }, 'YouTube key')),
-      h('p', {}, music.hasKey() ? 'Your key is saved. Songs from Spotify now find their YouTube version when you play them.' : 'Spotify doesn\'t let other sites play its songs, so Flipside plays the YouTube version. Finding it takes a free key from Google. You set it up once, with no card needed.'),
+      h('p', {}, music.hasKey() ? 'Your key is saved. Every song now finds its full YouTube version when you play it.' : 'Without a key, songs from Spotify, search and the charts may play only a 30-second preview. With a free key from Google, Flipside finds the full version of each song on YouTube. You set it up once, with no card needed.'),
       h('form', { class: 'inline-form', onsubmit: (e) => {
         e.preventDefault();
         const value = key.value.trim();
@@ -592,6 +594,9 @@ function paintState() {
   }
   $('player').dataset.engine = engine || 'none';
   $('player').classList.toggle('playing', playing);
+  const note = $('preview-note');
+  note.hidden = !player.preview;
+  if (player.preview && !note.firstChild) note.append('30-second preview ', h('button', { type: 'button', class: 'link', onclick: () => chooseVersion(player.queue.current) }, 'Get the full song'));
   const song = player.queue.current;
   document.title = song && playing ? `${song.title} · Flipside` : 'Flipside';
 }
@@ -703,7 +708,6 @@ async function syncAll() {
   syncing = true;
   lastSync = Date.now();
   for (const p of state.playlists.filter((x) => x.source)) {
-    if (p.source.service === 'youtube' && !music.hasKey()) continue;
     try {
       const n = await music.syncPlaylist(p);
       if (n) toast(`${plural(n, 'new song')} from ${SERVICE[p.source.service]} in ${p.name}.`);
