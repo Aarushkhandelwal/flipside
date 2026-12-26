@@ -296,8 +296,32 @@ function ended() {
   const song = player.queue.next(true);
   if (!song) return;
   queueChanged();
+  if (sleep.afterSong) { setSleep(0); emit('song', song); emit('toast', 'Sleep timer: stopped after that song.'); return; }
   load(song);
 }
+
+// ---- sleep timer ----
+export const sleep = { at: 0, afterSong: false };
+const FADE = 12e3;
+/** Stops the music after some minutes, after 'song', or never (0). */
+export function setSleep(when) {
+  if (sleep.at) setLoudness(state.settings.volume); // undo a fade that had begun
+  sleep.afterSong = when === 'song';
+  sleep.at = when > 0 ? Date.now() + when * 60e3 : 0;
+  emit('sleep');
+}
+function setLoudness(value) {
+  audio.volume = value / 100;
+  yt?.setVolume?.(value);
+}
+setInterval(() => {
+  if (!sleep.at) return;
+  const left = sleep.at - Date.now();
+  if (left <= 0) {
+    if (player.playing) toggle();
+    setTimeout(() => setSleep(0), 400); // quiet until it has really stopped
+  } else if (left < FADE) setLoudness(Math.round(state.settings.volume * (left / FADE)));
+}, 1000);
 
 // ---- controls ----
 export function playSongs(songs, index = null) {

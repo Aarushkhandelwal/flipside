@@ -10,7 +10,8 @@ import { rank, searchText } from './match.js';
 import { suggest } from './suggest.js';
 import { findLyrics } from './lyrics.js';
 import * as discover from './discover.js';
-import { VIBES, traits } from './taste.js';
+import * as auto from './lists.js';
+import { VIBES, traits, artistsOf } from './taste.js';
 import { PERIODS } from './stats.js';
 
 const { player } = play;
@@ -104,7 +105,9 @@ function songMenu(song, playlistId) {
         item('Play next', then(() => queueSongs([song], true))),
         item('Add to queue', then(() => queueSongs([song], false))),
         item('Play similar songs', then(() => playSimilar(song))),
+        song.artist && item(`Go to ${leadOf(song)}`, then(() => go(artistPath(leadOf(song))))),
         item('Not for me', then(() => notForMe(song))),
+        player.queue.current?.id === song.id && item('Sleep timer…', () => sleepSheet()),
         song.src === 'match' && item('Choose another version…', () => chooseVersion(song)),
         song.src === 'match' && item('Find remixes…', then(() => go(`search?q=${encodeURIComponent(`${song.title} remix`)}`))),
         playlistId && item('Remove from this playlist', then(() => {
@@ -114,6 +117,20 @@ function songMenu(song, playlistId) {
           removeFrom(playlistId, song.id);
           toast(`Removed from ${p.name}.`, { label: 'Undo', run: () => addTo(playlistId, [song]) });
         }))),
+    ];
+  });
+}
+
+const leadOf = (song) => (song.artist || '').split(/,|&|;| feat\.? | x /i)[0].trim();
+const artistPath = (name) => `artist/${encodeURIComponent(name)}`;
+
+function sleepSheet() {
+  sheet('Sleep timer', (close) => {
+    const option = (label, when) => h('button', { type: 'button', class: 'menu-item', onclick: () => { play.setSleep(when); close(); toast(when ? `Music stops ${when === 'song' ? 'after this song' : `in ${label}`}.` : 'Sleep timer is off.'); } }, label);
+    const { at, afterSong } = play.sleep;
+    return [
+      h('p', { class: 'muted' }, at ? `Music stops in ${plural(Math.max(1, Math.round((at - Date.now()) / 60e3)), 'minute')}.` : afterSong ? 'Music stops after this song.' : 'The music fades out and stops by itself.'),
+      h('div', { class: 'menu' }, [15, 30, 45, 60, 90].map((m) => option(`${m} minutes`, m)), option('After this song', 'song'), (at || afterSong) && option('Turn off', 0)),
     ];
   });
 }
@@ -253,9 +270,10 @@ async function fillHome(slot, wall, fresh = false) {
   const age = Date.now() - (homeCache?.at || 0);
   const stale = age > 3 * 3600e3 || (!homeCache.picks.songs.length && state.history.length) || (listens - (homeCache.listens || 0) >= 8 && age > 5 * 60e3);
   homeCache ||= { country, at: 0, picks: { because: [], songs: [] }, top: [], free: [] };
-  const parts = { picks: h('div', {}), top: h('div', {}), free: h('div', {}) };
+  const parts = { mixes: h('div', {}), charts: h('div', {}), picks: h('div', {}), top: h('div', {}), free: h('div', {}) };
   const looking = (stale || fresh) && !homeCache.picks.songs.length && (state.history.length > 0 || Object.keys(state.songs).length > 0);
   const paint = (name) => { if (slot.isConnected) paintHome(parts, wall, name, () => fillHome(slot, wall, true)); };
+  repaintLists = () => { paint('mixes'); paint('charts'); };
   if (!fresh && listens !== homeCache.listens) homeCache.picks.songs = discover.rearrange(homeCache.picks.songs);
   slot.replaceChildren(...Object.values(parts));
   await null; // the page puts `slot` in place first
@@ -265,14 +283,162 @@ async function fillHome(slot, wall, fresh = false) {
   if (!stale && !fresh) return;
   const cache = homeCache;
   await Promise.all([
-    music.chart().then((c) => { cache.top = c.songs; cache.topKind = c.kind; }).catch(() => {}).then(() => paint('top')),
+    music.chart().then((c) => { cache.top = c.songs.slice(0, 24); cache.topKind = c.kind; }).catch(() => {}).then(() => paint('top')),
     music.trending().then((songs) => { cache.free = songs; }).catch(() => {}).then(() => paint('free')),
     discover.recommend().then((p) => { if (p.songs.length) cache.picks = p; }).catch((err) => console.warn(err)).then(() => paint('picks')),
   ]);
+  auto.refreshMixes();
   cache.at = cache.top.length ? Date.now() : 0;
   cache.listens = listens;
   kv.set('home', cache).catch(() => {});
   if (!cache.top.length && !cache.free.length) parts.top.replaceChildren(h('p', { class: 'muted' }, 'Couldn\'t load suggestions. Check your internet connection. Your own files still play.'));
+}
+
+let repaintLists = () => {};
+
+// ----- playlists that make themselves -----
+
+/** A list's cover: its first song's art in two colours, with the name on top. */
+function mixArt(list, className = 'mixart') {
+  return h('div', { class: className, style: `--hue:${list.hue}`, 'aria-hidden': 'true' },
+    list.art && h('img', { src: list.art, alt: '', loading: 'lazy', decoding: 'async', onerror: (e) => e.target.remove() }),
+    h('div', { class: 'mixart-text' }, h('b', {}, list.big), h('span', {}, list.small)));
+}
+const listTile = (list) => h('a', { class: 'tile', href: `#mix/${list.id}` }, mixArt(list), h('span', { class: 'row-title' }, list.name), h('span', { class: 'row-sub' }, list.note));
+const listShelf = (title, note, lists) => scroller(title, note, h('ul', { class: 'cards wide' }, lists.map((l) => h('li', { class: 'card' }, listTile(l)))));
+
+/** Someone new has nothing to learn from yet, so ask who they like. */
+const isNew = () => !discover.picked().length && discover.summary().listens < 5 && Object.keys(state.songs).length < 5;
+
+function artistPicker(done) {
+  const chosen = new Map(discover.picked().map((name) => [name.toLowerCase(), name]));
+  const grid = h('ul', { class: 'faces' });
+  const count = h('p', { class: 'muted', role: 'status' });
+  const say = () => { count.textContent = chosen.size ? `${plural(chosen.size, 'artist')} chosen.${chosen.size < 3 ? ' Choose at least 3.' : ''}` : 'Choose at least 3.'; };
+  const shown = new Set();
+  const face = (name, src, first) => {
+    const key = name.toLowerCase();
+    if (!name || shown.has(key)) return;
+    shown.add(key);
+    const button = h('button', { type: 'button', class: 'face', 'aria-pressed': String(chosen.has(key)), onclick: () => {
+      if (!chosen.delete(key)) chosen.set(key, name);
+      button.setAttribute('aria-pressed', String(chosen.has(key)));
+      say();
+    } }, art({ art: src, name }), h('span', {}, name));
+    grid[first ? 'prepend' : 'append'](h('li', {}, button));
+  };
+  discover.picked().forEach((name) => face(name, ''));
+  const charts = auto.chartLists();
+  const from = [...(charts.find((l) => l.id === 'top100')?.songs || []), ...(charts.find((l) => l.id === 'trending-world')?.songs || []).slice(0, 12)];
+  for (const song of from) if (shown.size < 24) face(leadOf(song), song.art);
+  const q = h('input', { type: 'search', placeholder: 'Add another artist', 'aria-label': 'Add another artist' });
+  say();
+  return h('div', { class: 'picker' }, grid, count,
+    h('form', { class: 'inline-form', onsubmit: (e) => {
+      e.preventDefault();
+      const text = q.value.trim();
+      if (text) attempt(e.submitter, 'Finding…', async () => {
+        const [song] = (await music.searchSongs(text, { attribute: 'artistTerm', limit: 5 })).filter((s) => s.artist.toLowerCase().includes(text.toLowerCase()));
+        if (!song) throw new Error('Couldn\'t find that artist. Check the spelling.');
+        const name = song.artist.split(/,|&/).map((a) => a.trim()).find((a) => a.toLowerCase().includes(text.toLowerCase())) || leadOf(song);
+        chosen.set(name.toLowerCase(), name);
+        if (shown.has(name.toLowerCase())) [...grid.querySelectorAll('.face')].find((b) => b.textContent.toLowerCase() === name.toLowerCase())?.setAttribute('aria-pressed', 'true');
+        else face(name, song.art, true);
+        q.value = '';
+        say();
+      });
+    } }, q, h('button', { class: 'button quiet' }, 'Add')),
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: () => {
+      if (chosen.size < 3) return toast('Choose at least 3 artists.');
+      discover.setPicked([...chosen.values()]);
+      if (homeCache) homeCache.at = 0;
+      auto.refreshMixes(true);
+      done();
+    } }, 'Make my playlists')));
+}
+const pickArtists = () => sheet('Artists you like', (close) => artistPicker(() => { close(); go('home'); }));
+
+const making = () => h('p', { class: 'muted', role: 'status' }, 'Making playlists for you. They show up one by one, in about a minute…');
+
+function mixPage(id) {
+  const list = auto.findList(id);
+  if (!list) return page(auto.building ? 'Almost ready' : 'Not ready yet', auto.building ? making() : h('p', {}, 'This playlist makes itself once Flipside knows a bit more about what you like. ', h('a', { href: '#home' }, 'Back to Home')));
+  const { songs } = list;
+  const pinned = state.settings.pins.includes(id);
+  const holiday = list.facts && auto.hasHoliday(list);
+  const save = () => {
+    const p = createPlaylist(`${list.name}, ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
+    addTo(p.id, songs.map(({ sound, surprise, ...s }) => s));
+    toast(`Saved a copy as ${p.name}.`, { label: 'Open', run: () => go(`playlist/${p.id}`) });
+  };
+  const move = (s) => {
+    const by = list.moves?.[s.id];
+    if (!by) return null;
+    return by === 'new' ? h('span', { class: 'move new' }, 'New') : h('span', { class: by > 0 ? 'move up' : 'move down', 'aria-label': `${by > 0 ? 'Up' : 'Down'} ${plural(Math.abs(by), 'place')}` }, `${by > 0 ? '▲' : '▼'} ${Math.abs(by)}`);
+  };
+  return [
+    h('header', { class: 'list-head' }, glow(list.art), mixArt(list, 'mixart big'),
+      h('div', {}, h('h1', {}, list.name), h('p', { class: 'muted' }, `${list.note} ${plural(songs.length, 'song')}, updated ${ago(list.at)}.`),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'button', onclick: () => { player.queue.setShuffle(false); play.playSongs(songs, 0); } }, icon('play', 18), 'Play'),
+          h('button', { type: 'button', class: 'button quiet', onclick: () => { player.queue.setShuffle(true); play.playSongs(songs); } }, icon('shuffle', 18), 'Shuffle'),
+          h('button', { type: 'button', class: 'button quiet', 'aria-pressed': String(pinned), onclick: () => {
+            setSetting('pins', pinned ? state.settings.pins.filter((x) => x !== id) : [...state.settings.pins, id]);
+            toast(pinned ? 'Removed from your library.' : 'Added to your library. It keeps updating itself.');
+            render();
+          } }, pinned ? 'Remove from library' : 'Add to library'),
+          h('button', { type: 'button', class: 'button quiet', onclick: save }, 'Save a copy')))),
+    holiday && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !state.settings.holiday, onchange: (e) => { setSetting('holiday', !e.target.checked); render(); } }), 'Hide Christmas songs from charts'),
+    list.ranked
+      ? h('ol', { class: 'rows' }, songs.map((song, i) => h('li', { class: song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: song.id } },
+        h('button', { type: 'button', class: 'row-main', 'aria-label': `Number ${i + 1}: play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, i) },
+          h('span', { class: 'rank' }, String(i + 1)), art(song), h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
+        move(song), song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null, heart(song), iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 }))))
+      : rows(songs),
+  ];
+}
+
+on('lists', () => {
+  const { name, id } = route();
+  if (name === 'home') repaintLists();
+  else if (name === 'library') render();
+  else if (name === 'mix' && main.dataset.at !== String(auto.findList(id)?.at)) render();
+  paintNav();
+});
+
+// ----- one artist -----
+
+function artistPage(name) {
+  const out = h('div', { class: 'stack' }, h('p', { class: 'muted', role: 'status' }, 'Finding their songs…'));
+  const head = h('header', { class: 'list-head' }, h('div', {}, h('h1', {}, name)));
+  (async () => {
+    const [found, near] = await Promise.all([
+      music.searchSongs(name, { attribute: 'artistTerm', limit: 60 }).catch((err) => { toast(err.message); return []; }),
+      music.related(name).catch(() => []),
+    ]);
+    if (!out.isConnected) return;
+    const wanted = name.toLowerCase();
+    const songs = found.filter((s) => artistsOf(s.artist).includes(wanted));
+    const list = songs.length ? songs : found.filter((s) => s.artist.toLowerCase().includes(wanted));
+    const liked = () => discover.picked().some((a) => a.toLowerCase() === wanted);
+    const like = h('button', { type: 'button', class: 'button quiet', onclick: () => {
+      discover.setPicked(liked() ? discover.picked().filter((a) => a.toLowerCase() !== wanted) : [...discover.picked(), name]);
+      toast(liked() ? `You'll get more like ${name}, starting with tomorrow's mixes.` : `${name} no longer steers your mixes.`);
+      like.textContent = liked() ? 'Following' : 'Follow';
+    } }, liked() ? 'Following' : 'Follow');
+    if (list.length) {
+      head.replaceChildren(glow(list[0].art), art({ art: list[0].art, name }, 'art big round'), h('div', {}, h('h1', {}, name), h('p', { class: 'muted' }, `${plural(list.length, 'popular song')}`),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'button', onclick: () => { player.queue.setShuffle(false); play.playSongs(list, 0); } }, icon('play', 18), 'Play'),
+          h('button', { type: 'button', class: 'button quiet', onclick: () => { player.queue.setShuffle(true); play.playSongs(list); } }, icon('shuffle', 18), 'Shuffle'),
+          h('button', { type: 'button', class: 'button quiet', onclick: () => playSimilar(list[0]) }, 'Similar songs'), like)));
+    }
+    out.replaceChildren(...[
+      near.length > 0 && h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Similar artists')), h('div', { class: 'chips' }, near.map((a) => h('a', { class: 'chip', href: `#${artistPath(a)}` }, a)))),
+      list.length ? h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Popular songs')), rows(list)) : h('p', { class: 'muted' }, `No songs found for ${name}.`),
+    ].filter(Boolean));
+  })();
+  return [head, out];
 }
 
 let vibe = '';
@@ -282,6 +448,18 @@ function paintHome(parts, wall, name, refresh) {
   const { picks, top, topKind, free } = homeCache;
   fillWall(wall, [...top, ...picks.songs, ...free]);
   const put = (...content) => parts[name].replaceChildren(...content.filter(Boolean));
+  if (name === 'mixes') {
+    const mixes = auto.mixLists();
+    if (isNew() && !auto.building) {
+      if (!auto.chartLists().length || parts.mixes.querySelector('.picker')) return; // wait for faces to show, and don't lose choices
+      return put(h('section', { class: 'panel wide' }, h('h2', {}, 'Who do you like?'), h('p', { class: 'muted' }, 'Choose a few artists and Flipside makes playlists for you, new every day.'), artistPicker(() => render())));
+    }
+    return put(mixes.length > 0 && listShelf('Made for you', 'New mixes every day, from what you play and like.', mixes), auto.building && making());
+  }
+  if (name === 'charts') {
+    const lists = auto.chartLists();
+    return put(lists.length > 0 && listShelf('Charts and trending', 'These keep themselves up to date.', lists));
+  }
   if (name === 'top') put(top.length > 0 && chartList('Popular this week', `${topKind} in ${countryName(state.settings.country)}.`, top));
   if (name === 'free') put(free.length > 0 && shelf('Full songs, no ads', 'Remixes and originals that artists share free on Audius.', free));
   if (name !== 'picks') return;
@@ -345,7 +523,9 @@ async function runSearch(q, out) {
     music.hasKey()
       ? h('button', { type: 'button', class: 'button quiet', onclick: searchVideos }, `Search YouTube for "${q}"`)
       : h('p', { class: 'note' }, 'Searching YouTube needs a free key. ', h('a', { href: '#settings' }, 'Set it up in Settings'), '. You can also paste any YouTube link in the search box.'));
+  const who = songs.slice(0, 6).flatMap((s) => s.artist.split(/,|&/)).map((a) => a.trim()).find((a) => a.toLowerCase().includes(q.toLowerCase()) || q.toLowerCase().includes(a.toLowerCase()));
   out.replaceChildren(...[
+    who && h('div', {}, h('a', { class: 'button quiet', href: `#${artistPath(who)}` }, `See all songs by ${who}`)),
     block('In your playlists', '', mine),
     block('Songs', '', songs.slice(0, 10)),
     yt,
@@ -354,6 +534,7 @@ async function runSearch(q, out) {
   ].filter(Boolean));
 }
 
+const pinnedLists = () => state.settings.pins.map(auto.findList).filter(Boolean);
 const coverOf = (p) => p.art || songsOf(p).find((s) => s.art)?.art || '';
 
 function library() {
@@ -364,11 +545,13 @@ function library() {
       h('span', { class: 'row-title' }, p.name),
       h('span', { class: 'row-sub' }, [plural(songs.length, 'song'), p.source && `syncs with ${SERVICE[p.source.service]}`].filter(Boolean).join(' · '))));
   };
+  const others = auto.allLists().filter((l) => !state.settings.pins.includes(l.id));
   return page('Library',
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'button', onclick: newPlaylist }, icon('add', 20), 'New playlist'),
       h('a', { class: 'button quiet', href: '#add' }, 'Add music')),
-    h('ul', { class: 'tiles' }, state.playlists.map(tile)));
+    h('ul', { class: 'tiles' }, state.playlists.map(tile), pinnedLists().map((l) => h('li', {}, listTile(l)))),
+    others.length > 0 && h('section', { class: 'in-playlist' }, h('h2', {}, 'More that update themselves'), h('ul', { class: 'tiles' }, others.map((l) => h('li', {}, listTile(l))))));
 }
 
 function nameSheet(title, value, action, done) {
@@ -406,7 +589,7 @@ function songFinder(p) {
       h('div', { class: 'finder-head' }, h('p', { class: 'muted' }, list.length ? 'Press Add to put a song in this playlist.' : 'Nothing found. Check the spelling or try the artist\'s name.'),
         h('button', { type: 'button', class: 'link', onclick: () => { run++; input.value = ''; out.replaceChildren(); } }, 'Done')),
       h('ul', { class: 'rows' }, list.map(pick)),
-      ...(music.hasKey() ? [h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Searching…', async () => show(await music.searchYouTube(q), q)) }, 'Search YouTube instead')] : []));
+      ...(q && music.hasKey() ? [h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Searching…', async () => show(await music.searchYouTube(q), q)) }, 'Search YouTube instead')] : []));
     paintPicks();
   };
   const helper = suggest(input, {
@@ -429,7 +612,13 @@ function songFinder(p) {
     if (!own.length && !songs.length && !free.length && problem) out.replaceChildren(h('p', { class: 'note' }, problem.message));
     else show([...own, ...songs.slice(0, 12), ...free], q);
   } }, helper.box, h('button', { class: 'button' }, 'Search'));
-  const el = h('section', { class: 'finder' }, h('h2', {}, 'Find songs to add'), form, out,
+  const fit = songsOf(p).length > 2 && h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Listening to this playlist…', async () => {
+    const songs = await discover.fitting(songsOf(p));
+    if (!songs.length) throw new Error('Nothing turned up. Try again in a minute.');
+    run++;
+    show(songs, '');
+  }) }, 'Suggest songs that fit'));
+  const el = h('section', { class: 'finder' }, h('h2', {}, 'Find songs to add'), form, fit, out,
     h('p', { class: 'muted' }, 'You can also ', h('a', { href: `#add?to=${p.id}` }, 'paste a list or add files from this device'), '.'));
   finder = { id: p.id, el };
   return el;
@@ -447,7 +636,7 @@ function paintPicks() {
 function playlistPage(id) {
   const p = playlist(id);
   if (!p) return page('Playlist not found', h('p', {}, h('a', { href: '#library' }, 'Back to your library')));
-  const songs = songsOf(p);
+  const songs = sorted(p);
   const linked = p.source && SERVICE[p.source.service];
   const csv = fileInput('.csv,.txt,.tsv,text/csv,text/plain', false, ([file]) => attempt(null, null, async () => {
     const { added } = await music.importList(file, p);
@@ -475,8 +664,34 @@ function playlistPage(id) {
       h('p', {}, 'For the rest, download the playlist as a CSV from ', h('a', { href: 'https://exportify.net', target: '_blank', rel: 'noopener' }, 'Exportify'), ' and add the file here. For new finds, keep a small Spotify playlist and link that one.'),
       csv.label('Add the CSV file')),
     songFinder(p),
-    songs.length > 0 && h('section', { class: 'in-playlist' }, h('h2', {}, 'In this playlist'), rows(songs, p.id)),
+    songs.length > 0 && listTools(p, songs),
   ];
+}
+
+const SORTS = {
+  added: ['Order added', null], newest: ['Newest first', null],
+  title: ['Title', (a, b) => a.title.localeCompare(b.title)], artist: ['Artist', (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title)],
+  short: ['Shortest first', (a, b) => (a.dur || 1e9) - (b.dur || 1e9)],
+};
+function sorted(p) {
+  const songs = songsOf(p), by = SORTS[p.sort]?.[1];
+  return p.sort === 'newest' ? songs.reverse() : by ? songs.sort(by) : songs;
+}
+let filter = { id: null, text: '' };
+/** The songs in a playlist, with a filter and sorting once there are enough to need them. */
+function listTools(p, songs) {
+  if (filter.id !== p.id) filter = { id: p.id, text: '' };
+  const box = h('div', {});
+  const paint = () => {
+    const words = filter.text.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = songs.filter((s) => words.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w)));
+    box.replaceChildren(found.length ? rows(found, p.id) : h('p', { class: 'muted' }, 'No song here matches that.'));
+  };
+  paint();
+  const input = h('input', { type: 'search', value: filter.text, placeholder: 'Filter by title or artist', 'aria-label': 'Filter this playlist', oninput: () => { filter.text = input.value; paint(); } });
+  const sort = h('select', { 'aria-label': 'Sort songs', onchange: () => updatePlaylist(p.id, { sort: sort.value }) }, Object.entries(SORTS).map(([id, [label]]) => h('option', { value: id }, label)));
+  sort.value = SORTS[p.sort] ? p.sort : 'added';
+  return h('section', { class: 'in-playlist' }, h('h2', {}, 'In this playlist'), songs.length > 7 && h('div', { class: 'list-tools' }, input, sort), box);
 }
 
 function playlistMenu(p) {
@@ -636,7 +851,7 @@ function paintStats() {
         iconButton('more', `More for ${r.song.title}`, () => songMenu(r.song), { size: 20 }))))),
     h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Top artists')),
       h('ol', { class: 'rows' }, artists.slice(0, 10).map((a, i) => h('li', { class: 'chart-row' },
-        h('a', { class: 'row-main artist', href: `#search?q=${encodeURIComponent(a.name)}` }, h('span', { class: 'rank' }, String(i + 1)), h('span', { class: 'row-title' }, a.name)),
+        h('a', { class: 'row-main artist', href: `#${artistPath(a.name)}` }, h('span', { class: 'rank' }, String(i + 1)), h('span', { class: 'row-title' }, a.name)),
         h('span', { class: 'row-dur' }, `${plural(a.plays, 'play')}, ${spent(a.seconds)}`))))),
     h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Clear your stats?', (close) => [
       h('p', {}, 'This deletes the play counts for every period. It can\'t be undone.'),
@@ -655,7 +870,7 @@ function countryName(code) {
 function settings() {
   const key = h('input', { type: 'password', id: 'yt-key', value: state.settings.ytKey, autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste your key' });
   const list = [...new Set([state.settings.country, ...COUNTRIES])].sort((a, b) => countryName(a).localeCompare(countryName(b)));
-  const country = h('select', { id: 'country', onchange: () => setSetting('country', country.value) }, list.map((c) => h('option', { value: c }, countryName(c))));
+  const country = h('select', { id: 'country', onchange: () => { setSetting('country', country.value); auto.refreshCharts(); } }, list.map((c) => h('option', { value: c }, countryName(c))));
   country.value = state.settings.country;
   const restoreInput = fileInput('.json,application/json', false, ([file]) => attempt(null, null, async () => {
     const text = await file.text();
@@ -711,9 +926,10 @@ function tasteView() {
     sound && h('p', {}, h('strong', {}, `Around ${sound.bpm} BPM`), artists.length ? `, with ${artists.join(', ')} on top` : ''),
     sound && bar('Energy', sound.energy, 'Calm', 'High'), sound && bar('Bass', sound.bass, 'Light', 'Heavy'), sound && bar('Beat', sound.beat, 'Loose', 'Strong'),
     sound && bar('Tone', sound.tone, 'Moody', 'Uplifting'), sound && bar('Brightness', sound.bright, 'Warm', 'Bright'),
-    listens > 0 && h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Forget your taste?', (close) => [
+    h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: pickArtists }, 'Choose artists you like')),
+    (listens > 0 || discover.picked().length > 0) && h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Forget your taste?', (close) => [
       h('p', {}, 'Suggestions start over from your playlists. Your playlists and stats stay.'),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button danger', onclick: () => { discover.forget(); homeCache = null; kv.set('home', null).catch(() => {}); close(); render(); } }, 'Forget it'), h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep it'))]) }, 'Forget what you learned')),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button danger', onclick: () => { discover.forget(); auto.clearMixes(); homeCache = null; kv.set('home', null).catch(() => {}); close(); render(); } }, 'Forget it'), h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep it'))]) }, 'Forget what you learned')),
   ].filter(Boolean));
   return box;
 }
@@ -737,8 +953,9 @@ function route() {
 
 function render() {
   const { name, id, params } = route();
-  const views = { home, search: () => search(params), library, add: () => addPage(params), stats, settings, playlist: () => playlistPage(id) };
+  const views = { home, search: () => search(params), library, add: () => addPage(params), stats, settings, playlist: () => playlistPage(id), mix: () => mixPage(id), artist: () => artistPage(decodeURIComponent(id || '')) };
   main.dataset.page = name;
+  main.dataset.at = name === 'mix' ? String(auto.findList(id)?.at) : '';
   main.replaceChildren(...[(views[name] || home)()].flat(Infinity).filter(Boolean));
   paintNav();
 }
@@ -746,9 +963,10 @@ function render() {
 function paintNav() {
   const { name, id } = route();
   $('tabs').replaceChildren(...TABS.map(([path, label, glyph]) =>
-    h('a', { href: `#${path}`, 'aria-current': (name === path || (path === 'library' && name === 'playlist')) && 'page' }, icon(glyph), h('span', {}, label))));
+    h('a', { href: `#${path}`, 'aria-current': (name === path || (path === 'library' && (name === 'playlist' || name === 'mix'))) && 'page' }, icon(glyph), h('span', {}, label))));
   $('side-lists').replaceChildren(h('div', { class: 'side-head' }, h('h2', {}, 'Playlists'), iconButton('add', 'New playlist', newPlaylist, { size: 20 })),
-    ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, 'aria-current': id === p.id && 'page' }, art({ art: coverOf(p), name: p.name }), h('span', {}, p.name))));
+    ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, 'aria-current': id === p.id && 'page' }, art({ art: coverOf(p), name: p.name }), h('span', {}, p.name))),
+    ...pinnedLists().map((l) => h('a', { href: `#mix/${l.id}`, 'aria-current': id === l.id && 'page' }, mixArt(l), h('span', {}, l.name))));
 }
 
 addEventListener('hashchange', () => { if (route().id !== finder?.id) finder = null; closePlayer(); $('sheet').close(); render(); scrollTo(0, 0); });
@@ -801,7 +1019,16 @@ $('volume-box').prepend(muteButton);
 const lyricsButton = iconButton('mic', 'Lyrics', () => toggleSide('lyrics'), { size: 20 });
 const queueButton = iconButton('list', 'Queue', () => toggleSide('queue'), { size: 20 });
 const fullButton = iconButton('full', 'Full screen', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => toast('Full screen isn\'t allowed here.'))), { size: 20 });
-$('extras').prepend(lyricsButton, queueButton);
+const sleepButton = iconButton('moon', 'Sleep timer', sleepSheet, { size: 20 });
+const paintSleep = () => {
+  const { at, afterSong } = play.sleep;
+  sleepButton.classList.toggle('on', Boolean(at || afterSong));
+  sleepButton.title = at ? `Music stops in ${plural(Math.max(1, Math.round((at - Date.now()) / 60e3)), 'minute')}` : afterSong ? 'Music stops after this song' : 'Sleep timer';
+  sleepButton.setAttribute('aria-label', sleepButton.title);
+};
+on('sleep', paintSleep);
+setInterval(paintSleep, 30e3);
+$('extras').prepend(lyricsButton, queueButton, sleepButton);
 $('extras').append(fullButton);
 
 const miniPlay = h('button', { type: 'button', class: 'icon mini', onclick: play.toggle });
@@ -1132,6 +1359,7 @@ await loadStore();
 await play.restoreSession();
 await discover.loadTaste();
 play.countUnfinished();
+await auto.loadLists();
 paintVolume();
 paintSide();
 render();
@@ -1141,5 +1369,9 @@ paintState();
 paintTime();
 syncAll();
 setInterval(syncAll, 5 * 60e3);
+auto.refreshCharts().then(() => route().name === 'home' || auto.refreshMixes()); // on Home, mixes wait for the page's own suggestions
+const keepFresh = () => { if (!document.hidden) auto.refreshCharts().then(() => auto.refreshMixes()); };
+setInterval(keepFresh, 30 * 60e3);
+document.addEventListener('visibilitychange', keepFresh);
 document.addEventListener('visibilitychange', syncAll);
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});

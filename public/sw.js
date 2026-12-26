@@ -1,7 +1,7 @@
 // Keeps the app itself available offline. Music and searches always go to the network.
-const CACHE = 'flipside-7';
+const CACHE = 'flipside-8';
 const SHELL = ['/', '/style.css', '/manifest.webmanifest', '/icons/icon.svg',
-  ...['app', 'dom', 'store', 'sources', 'player', 'youtube', 'embed', 'queue', 'parse', 'match', 'suggest', 'lyrics', 'sound', 'sound-worker', 'taste', 'discover', 'stats'].map((n) => `/js/${n}.js`)];
+  ...['app', 'dom', 'store', 'sources', 'player', 'youtube', 'embed', 'queue', 'parse', 'match', 'suggest', 'lyrics', 'sound', 'sound-worker', 'taste', 'discover', 'stats', 'charts', 'lists'].map((n) => `/js/${n}.js`)];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

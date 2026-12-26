@@ -54,7 +54,7 @@ const blank = () => ({
   playlists: [{ id: 'mine', name: 'My songs', songIds: [] }],
   history: [], // newest first: { song, at }
   matches: {}, // song id -> which recording plays for it
-  settings: { ytKey: '', country: guessCountry(), radio: true, study: true, volume: 100, sideOpen: true, sideWidth: 380, shifts: {} },
+  settings: { ytKey: '', country: guessCountry(), radio: true, study: true, volume: 100, sideOpen: true, sideWidth: 380, shifts: {}, holiday: false, pins: ['trending', 'global50', 'top100'] },
 });
 
 export const state = blank();

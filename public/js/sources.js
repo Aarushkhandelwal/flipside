@@ -260,17 +260,32 @@ export async function freeSimilar(song, limit) {
   return found.length ? found : (await trending()).slice(0, limit);
 }
 
-/** Most played songs in the listener's country, or iTunes best sellers if that chart is unavailable. */
-export async function chart() {
-  const { country } = state.settings;
+const recentCharts = new Map();
+/** Most played songs in a country or the 'world', kept for ten minutes. */
+export function chart(country = state.settings.country) {
+  const kept = recentCharts.get(country);
+  if (kept && Date.now() - kept.at < 10 * 60e3) return kept.work;
+  const work = readChart(country).catch((err) => { recentCharts.delete(country); throw err; });
+  recentCharts.set(country, { at: Date.now(), work });
+  return work;
+}
+
+/** Falls back to iTunes best sellers when a country's chart is unavailable. */
+async function readChart(country) {
+  const facts = {};
   try {
-    return { songs: (await helper('chart', { country })).map(fromApple), kind: 'Most played' };
-  } catch {
-    const body = await readJson(`https://itunes.apple.com/${country}/rss/topsongs/limit=25/json`);
+    const songs = (await helper('chart', { country })).map((s) => {
+      facts[`it:${s.id}`] = { out: s.out, genres: s.genres, ...(s.xmas && { xmas: true }) };
+      return fromApple(s);
+    });
+    return { songs, facts, kind: 'Most played' };
+  } catch (err) {
+    if (country === 'world') throw err;
+    const body = await readJson(`https://itunes.apple.com/${country}/rss/topsongs/limit=100/json`);
     const songs = [].concat(body.feed?.entry || []).map((e) => fromApple({
       id: e.id.attributes['im:id'], title: e['im:name'].label, artist: e['im:artist'].label, dur: 0,
       art: e['im:image'].at(-1).label.replace(/170x170bb\.png/, '100x100bb.jpg'),
     }));
-    return { songs, kind: 'Best sellers' };
+    return { songs, facts, kind: 'Best selling' };
   }
 }

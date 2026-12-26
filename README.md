@@ -56,6 +56,10 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 | **Shuffle and repeat** | Turning shuffle off restores the original order. |
 | **Suggestions** | Flipside listens to a short clip of each song and measures its beat, bass, tone, brightness and energy. It learns from what you finish, skip, repeat and save, then ranks new songs by it. Filter by sound on Home. **Not for me** in a song's menu teaches it faster. Settings shows what it learned. |
 | **Stats** | Top songs and artists for the last 7, 30 and 365 days, updated after every song. A song counts after 30 seconds. Suggestions follow this week most, then the month, then the year. |
+| **Playlists that make themselves** | *Charts:* Trending now and Top 100 for your country, Global 50, Trending worldwide, and lists by kind of music, refreshed every 3 hours, with arrows for songs that climbed or fell. *Made for you:* mixes around your favourite artists and by sound every day, Weekly finds every Monday, On repeat, and Old favourites. Add any of them to your library, or save a copy that stays as it is. |
+| **Artist pages** | Popular songs and similar artists. **Follow** an artist to get more like them. |
+| **Sleep timer** | Fades out and stops after some minutes, or after the current song. |
+| **Playlist tools** | Filter and sort long playlists, and ask for songs that fit one. |
 | **Side panel** | The queue and lyrics slide in from the right (up from the bottom on phones). Drag the panel's edge to resize it. |
 
 ## Limits worth knowing
@@ -73,6 +77,6 @@ This is a personal project. Before opening it to the public, check the terms of 
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
-- `api/`: three small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, `js/lists.js` makes the automatic playlists (`js/charts.js` holds their rules), and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `api/`: small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
 - `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

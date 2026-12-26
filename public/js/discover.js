@@ -9,7 +9,7 @@ import { weigh, profile, arrange, average, score } from './taste.js';
 import { PERIODS, emptyDiary, note, tally, favoured, mergeDiary } from './stats.js';
 import * as music from './sources.js';
 
-let taste = { events: [], seen: {}, since: 0 };
+let taste = { events: [], seen: {}, since: 0, picked: [] };
 let diary = emptyDiary();
 let sounds = {}; // songKey -> how it sounds
 let timer;
@@ -20,7 +20,11 @@ export async function loadTaste() {
   sounds = await kv.get('sounds').catch(() => null) || {};
   diary = await kv.get('plays').catch(() => null) || diary;
 }
-const current = () => profile(taste.events, sounds);
+/** Artists chosen by hand count like a few good listens. */
+const chosen = () => taste.picked.map((artist) => ({ key: '', artist, genre: '', w: 2, at: Date.now() - 10 * 86400e3 }));
+const current = () => profile([...chosen(), ...taste.events], sounds);
+export const picked = () => taste.picked;
+export function setPicked(names) { taste.picked = names; save(); emit('taste'); }
 
 // ---- listening ----
 let worker, asked = 0;
@@ -69,12 +73,12 @@ export function soundOf(song) {
   return busy.get(key);
 }
 
-async function study(songs, limit) {
+export async function study(songs, limit) {
   const todo = songs.filter((s) => !sounds[songKey(s)]).slice(0, limit);
   await Promise.all(Array.from({ length: 4 }, async () => { while (todo.length) await soundOf(todo.shift()); }));
 }
 /** Each new song costs about half a megabyte, so go easy on mobile data. */
-const allowance = () => (navigator.connection?.saveData || navigator.connection?.type === 'cellular' ? 6 : 18);
+export const allowance = () => (navigator.connection?.saveData || navigator.connection?.type === 'cellular' ? 6 : 18);
 
 // ---- learning ----
 function learn(song, w, at = Date.now()) {
@@ -92,7 +96,7 @@ on('heard', (listen) => {
 });
 on('saved', ({ song, mine }) => learn(song, mine ? 1.5 : 1));
 export function notForMe(song) { learn(song, -2); }
-export function forget() { taste = { events: [], seen: {}, since: Date.now() }; save(); emit('taste'); }
+export function forget() { taste = { events: [], seen: {}, since: Date.now(), picked: [] }; save(); emit('taste'); }
 
 // ---- top songs ----
 export const topOf = (period) => tally(diary, PERIODS[period][1]);
@@ -114,6 +118,7 @@ function favourites(now) {
   const give = (song, n) => { const a = lead(song), k = a.toLowerCase(); if (a) { names.set(k, a); points.set(k, (points.get(k) || 0) + n); } };
   // Plays this week count five times as much as plays from months ago.
   favoured(diary, taste.since).forEach(({ song, points: n }) => give(song, 2 * n));
+  taste.picked.forEach((artist) => give({ artist }, 3));
   state.history.slice(0, 60).forEach((x) => x.at > taste.since && give(x.song, 0.3));
   state.playlists.forEach((p) => p.songIds.forEach((id) => state.songs[id] && give(state.songs[id], p.id === 'mine' ? 1.5 : 1)));
   for (const [k, n] of points) points.set(k, Math.sqrt(n) * (1 + 1.5 * (now.artists.get(k) || 0)));
@@ -126,15 +131,37 @@ async function withLibrary() {
   if (taste.events.length < 40) await study(own, 5);
   const now = Date.now();
   const hints = own.map((s) => ({ key: songKey(s), artist: '', genre: s.genre || '', w: isMine(s.id) ? 0.6 : 0.4, at: now - 10 * 86400e3 }));
-  return profile([...hints.filter((x) => sounds[x.key]), ...taste.events], sounds);
+  return profile([...hints.filter((x) => sounds[x.key]), ...chosen(), ...taste.events], sounds);
 }
 
-const byArtist = (artist, near) => music.searchSongs(artist, { attribute: 'artistTerm', limit: 12 })
-  .then((songs) => shuffled(songs.filter((s) => s.artist.toLowerCase().includes(artist.toLowerCase()))).slice(0, 5).map((song) => ({ song, near })))
+export const byArtist = (artist, near, count = 5) => music.searchSongs(artist, { attribute: 'artistTerm', limit: count > 5 ? 25 : 12 })
+  .then((songs) => shuffled(songs.filter((s) => s.artist.toLowerCase().includes(artist.toLowerCase()))).slice(0, count).map((song) => ({ song, near })))
   .catch(() => []);
 
 function pack(list) {
   return list.map(({ song, f, surprise }) => ({ ...song, sound: f || null, surprise }));
+}
+
+export const topArtists = (n) => favourites(current()).slice(0, n);
+export const knownSound = (song) => sounds[songKey(song)] || null;
+/** Orders candidates by taste. Takes { song, near } and returns songs. */
+export const rank = (list, options) => pack(arrange(list.map((c) => ({ ...c, f: knownSound(c.song) })), current(), options));
+
+/** Songs that would fit a playlist: like its sound, from its artists and ones close to them. */
+export async function fitting(songs, limit = 12) {
+  await study(shuffled(songs), 5);
+  const known = songs.map(knownSound).filter(Boolean);
+  const mean = (k) => known.reduce((n, f) => n + f[k], 0) / known.length;
+  const base = known.length ? Object.fromEntries(['bpm', 'beat', 'bass', 'bright', 'tone', 'energy'].map((k) => [k, mean(k)])) : null;
+  const count = new Map();
+  songs.forEach((s) => lead(s) && count.set(lead(s), (count.get(lead(s)) || 0) + 1));
+  const top = [...count].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([a]) => a);
+  const near = shuffled([...new Set((await Promise.all(top.map((a) => music.related(a).catch(() => [])))).flat())].filter((a) => !count.has(a))).slice(0, 4);
+  const lists = await Promise.all([...top.map((a) => byArtist(a, 0.8)), ...near.map((a) => byArtist(a, 1))]);
+  const have = new Set(songs.map(songKey));
+  const pool = lists.flat().filter(({ song }) => { const k = songKey(song); return !have.has(k) && have.add(k); });
+  await study(pool.map((c) => c.song), Math.min(12, allowance()));
+  return rank(pool, { limit, base });
 }
 
 /** Suggestions for the home page. Empty until there's something to go on. */
