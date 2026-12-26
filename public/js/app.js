@@ -1,7 +1,7 @@
 import { h, icon, iconButton, art, glow, time, sheet, toast, attempt } from './dom.js';
 import {
   state, kv, load as loadStore, on, playlist, songsOf, isMine, addTo, removeFrom, createPlaylist, updatePlaylist, deletePlaylist,
-  setMatch, setSetting, backup, restore,
+  setMatch, setSetting, saved, backup, restore,
 } from './store.js';
 import * as music from './sources.js';
 import * as play from './player.js';
@@ -9,10 +9,13 @@ import { parseLink, parseSongList, songKey } from './parse.js';
 import { rank, searchText } from './match.js';
 import { suggest } from './suggest.js';
 import { findLyrics } from './lyrics.js';
+import * as discover from './discover.js';
+import { VIBES, traits } from './taste.js';
 
 const { player } = play;
 const $ = (id) => document.getElementById(id);
 const main = $('main');
+const small = matchMedia('(max-width: 999px)');
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 const SERVICE = { spotify: 'Spotify', youtube: 'YouTube' };
 
@@ -38,7 +41,7 @@ const rows = (songs, playlistId) => h('ul', { class: 'rows' }, songs.map((song, 
 
 function heart(song) {
   const button = iconButton('heart', '', () => {
-    if (!isMine(song.id)) { addTo('mine', [song]); return toast('Added to My songs.'); }
+    if (!isMine(song.id)) { addTo('mine', [song]); saved(song, 'mine'); return toast('Added to My songs.'); }
     if (song.src === 'file' && !state.playlists.some((p) => p.id !== 'mine' && p.songIds.includes(song.id))) return confirmFileDelete(song, 'mine');
     removeFrom('mine', song.id);
     toast('Removed from My songs.', { label: 'Undo', run: () => addTo('mine', [song]) });
@@ -68,7 +71,8 @@ function card(song, songs, index) {
   return h('li', { class: 'card', dataset: { id: song.id } },
     h('button', { type: 'button', class: 'card-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, index) },
       h('span', { class: 'card-art' }, art(song), h('span', { class: 'card-play' }, icon('play', 24))),
-      h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist)),
+      h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist),
+      song.sound && h('span', { class: 'card-why' }, [song.surprise && 'New for you', ...traits(song.sound), `${song.sound.bpm}\u00a0BPM`].filter(Boolean).slice(0, 3).join(' · '))),
     iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 }));
 }
 
@@ -99,6 +103,7 @@ function songMenu(song, playlistId) {
         item('Play next', then(() => queueSongs([song], true))),
         item('Add to queue', then(() => queueSongs([song], false))),
         item('Play similar songs', then(() => playSimilar(song))),
+        item('Not for me', then(() => notForMe(song))),
         song.src === 'match' && item('Choose another version…', () => chooseVersion(song)),
         song.src === 'match' && item('Find remixes…', then(() => go(`search?q=${encodeURIComponent(`${song.title} remix`)}`))),
         playlistId && item('Remove from this playlist', then(() => {
@@ -122,14 +127,22 @@ function queueSongs(songs, next) {
 
 async function playSimilar(song) {
   toast('Finding similar songs…');
-  const songs = await attempt(null, null, () => music.similar(song, 20));
+  const songs = await attempt(null, null, () => discover.similar(song, 20));
   if (songs?.length) play.playSongs([song, ...songs], 0);
   else if (songs) toast('Nothing similar turned up for this one.');
 }
 
+function notForMe(song) {
+  discover.notForMe(song);
+  if (homeCache?.picks) homeCache.picks.songs = homeCache.picks.songs.filter((s) => s.id !== song.id);
+  document.querySelectorAll('.card[data-id]').forEach((el) => el.dataset.id === song.id && el.remove());
+  if (player.queue.current?.id === song.id && player.queue.upcoming.length) play.next();
+  toast('Got it. You\'ll see fewer songs like this.');
+}
+
 function pickPlaylist(song) {
   sheet('Add to playlist', (close) => {
-    const add = (p) => { toast(addTo(p.id, [song]) ? `Added to ${p.name}.` : `Already in ${p.name}.`); close(); };
+    const add = (p) => { saved(song, p.id); toast(addTo(p.id, [song]) ? `Added to ${p.name}.` : `Already in ${p.name}.`); close(); };
     const name = h('input', { type: 'text', placeholder: 'New playlist name', maxlength: '80', required: true, 'aria-label': 'New playlist name' });
     return [
       h('div', { class: 'menu' }, state.playlists.map((p) => h('button', { type: 'button', class: 'menu-item', onclick: () => add(p) }, p.name))),
@@ -230,34 +243,60 @@ const fillWall = (wall, songs) => {
   wall.replaceChildren(...covers.map((src) => h('img', { src, alt: '', onerror: (e) => { e.target.style.visibility = 'hidden'; } })));
 };
 
-/** Shows the last suggestions at once, then looks for new ones when they're getting old. */
+/** Shows the last suggestions at once, then looks for new ones when they're getting old or enough has been learned. */
 async function fillHome(slot, wall, fresh = false) {
   const { country } = state.settings;
   homeCache ||= await kv.get('home').catch(() => null) || null;
   if (homeCache?.country !== country) homeCache = null;
-  if (homeCache && !fresh) paintHome(slot, wall);
-  else if (!homeCache) slot.append(h('p', { class: 'muted' }, 'Finding music…'));
-  const stale = !homeCache || Date.now() - homeCache.at > 3 * 3600e3 || (!homeCache.picks.songs.length && state.history.length);
+  const { listens } = discover.summary();
+  const age = Date.now() - (homeCache?.at || 0);
+  const stale = age > 3 * 3600e3 || (!homeCache.picks.songs.length && state.history.length) || (listens - (homeCache.listens || 0) >= 8 && age > 5 * 60e3);
+  homeCache ||= { country, at: 0, picks: { because: [], songs: [] }, top: [], free: [] };
+  const parts = { picks: h('div', {}), top: h('div', {}), free: h('div', {}) };
+  const looking = (stale || fresh) && !homeCache.picks.songs.length && (state.history.length > 0 || Object.keys(state.songs).length > 0);
+  const paint = (name) => { if (slot.isConnected) paintHome(parts, wall, name, () => fillHome(slot, wall, true)); };
+  if (!fresh && listens !== homeCache.listens) homeCache.picks.songs = discover.rearrange(homeCache.picks.songs);
+  slot.replaceChildren(...Object.values(parts));
+  await null; // the page puts `slot` in place first
+  Object.keys(parts).forEach(paint);
+  if (looking) parts.picks.replaceChildren(h('p', { class: 'muted', role: 'status' }, 'Listening to songs to find some you\'ll like…'));
+  else if (!homeCache.top.length) parts.top.replaceChildren(h('p', { class: 'muted' }, 'Finding music…'));
   if (!stale && !fresh) return;
-  const old = homeCache;
-  const chart = music.chart().catch(() => ({ songs: old?.top || [], kind: old?.topKind }));
-  if (!old) chart.then((c) => fillWall(wall, c.songs));
-  const [picks, top, free] = await Promise.all([music.recommend().catch(() => ({ because: [], songs: [] })), chart, music.trending().catch(() => old?.free || [])]);
-  homeCache = { country, at: top.songs.length ? Date.now() : 0, picks: picks.songs.length ? picks : old?.picks || picks, top: top.songs, topKind: top.kind, free };
-  kv.set('home', homeCache).catch(() => {});
-  if (slot.isConnected) paintHome(slot, wall);
+  const cache = homeCache;
+  await Promise.all([
+    music.chart().then((c) => { cache.top = c.songs; cache.topKind = c.kind; }).catch(() => {}).then(() => paint('top')),
+    music.trending().then((songs) => { cache.free = songs; }).catch(() => {}).then(() => paint('free')),
+    discover.recommend().then((p) => { if (p.songs.length) cache.picks = p; }).catch((err) => console.warn(err)).then(() => paint('picks')),
+  ]);
+  cache.at = cache.top.length ? Date.now() : 0;
+  cache.listens = listens;
+  kv.set('home', cache).catch(() => {});
+  if (!cache.top.length && !cache.free.length) parts.top.replaceChildren(h('p', { class: 'muted' }, 'Couldn\'t load suggestions. Check your internet connection. Your own files still play.'));
 }
 
-function paintHome(slot, wall) {
+let vibe = '';
+const soundWords = (f) => [`around ${f.bpm} BPM`, ...traits(f)].join(', ');
+
+function paintHome(parts, wall, name, refresh) {
   const { picks, top, topKind, free } = homeCache;
   fillWall(wall, [...top, ...picks.songs, ...free]);
-  const refresh = h('button', { type: 'button', class: 'link', onclick: (e) => attempt(e.target, 'Finding…', () => fillHome(slot, wall, true)) }, 'Show different songs');
-  slot.replaceChildren(...[
-    picks.songs.length && shelf('Picked for you', [`Because you play ${picks.because.join(', ')}. `, refresh], picks.songs),
-    top.length && chartList('Popular this week', `${topKind} in ${countryName(state.settings.country)}.`, top),
-    free.length && shelf('Full songs, no ads', 'Remixes and originals that artists share free on Audius.', free),
-    !top.length && !free.length && h('p', { class: 'muted' }, 'Couldn\'t load suggestions. Check your internet connection. Your own files still play.'),
-  ].filter(Boolean));
+  const put = (...content) => parts[name].replaceChildren(...content.filter(Boolean));
+  if (name === 'top') put(top.length > 0 && chartList('Popular this week', `${topKind} in ${countryName(state.settings.country)}.`, top));
+  if (name === 'free') put(free.length > 0 && shelf('Full songs, no ads', 'Remixes and originals that artists share free on Audius.', free));
+  if (name !== 'picks') return;
+  if (!picks.songs.length) return put();
+  const again = h('button', { type: 'button', class: 'link', onclick: (e) => attempt(e.target, 'Listening…', refresh) }, 'Show different songs');
+  const available = Object.entries(VIBES).filter(([, [, fits]]) => picks.songs.filter((s) => s.sound && fits(s.sound)).length > 1);
+  if (!available.some(([id]) => id === vibe)) vibe = '';
+  const chosen = vibe ? picks.songs.filter((s) => s.sound && VIBES[vibe][1](s.sound)) : picks.songs;
+  const chip = (id, label) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(vibe === id), onclick: () => {
+    vibe = id;
+    paintHome(parts, wall, 'picks', refresh);
+    [...parts.picks.querySelectorAll('.chip')].find((el) => el.textContent === label)?.focus();
+  } }, label);
+  const el = shelf('Picked for you', [picks.sound ? `Your sound: ${soundWords(picks.sound)}. ` : `Because you play ${picks.because.join(', ')}. `, again], chosen.slice(0, 20));
+  if (available.length) el.querySelector('.shelf-head').after(h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter by sound' }, chip('', 'All'), available.map(([id, [label]]) => chip(id, label))));
+  put(el);
 }
 
 let searchRun = 0;
@@ -352,7 +391,7 @@ function songFinder(p) {
   const out = h('div', { class: 'finder-results' });
   let run = 0;
   const pick = (song) => {
-    const button = h('button', { type: 'button', class: 'button add', dataset: { pick: song.id }, onclick: () => addTo(p.id, [song]) });
+    const button = h('button', { type: 'button', class: 'button add', dataset: { pick: song.id }, onclick: () => { saved(song, p.id); addTo(p.id, [song]); } });
     const el = h('li', { class: 'row', dataset: { id: song.id } },
       h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs([song]) }, art(song),
         h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, KIND[song.src]].filter(Boolean).join(' · ')))),
@@ -371,7 +410,7 @@ function songFinder(p) {
   };
   const helper = suggest(input, {
     verb: 'Add',
-    onSong: (song) => { input.value = ''; toast(addTo(p.id, [song]) ? `Added ${song.title}.` : `${song.title} is already here.`); },
+    onSong: (song) => { input.value = ''; saved(song, p.id); toast(addTo(p.id, [song]) ? `Added ${song.title}.` : `${song.title} is already here.`); },
     onWords: (words) => { input.value = words; form.requestSubmit(); },
   });
   const form = h('form', { class: 'inline-form search-form', role: 'search', onsubmit: async (e) => {
@@ -589,8 +628,10 @@ function settings() {
           h('li', {}, 'Copy the key and paste it above.'))),
       h('p', { class: 'muted' }, 'A key finds up to 100 new songs a day. Each song is looked up once and remembered. The key stays in this browser and is only sent to Google.')),
     h('section', { class: 'panel' },
-      h('h2', {}, 'Suggestions'),
+      h('h2', {}, 'Your taste'),
+      tasteView(),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.radio, onchange: (e) => setSetting('radio', e.target.checked) }), 'Keep playing similar songs when the queue runs out'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.study, onchange: (e) => setSetting('study', e.target.checked) }), 'Listen to short clips to learn how songs sound (about half a megabyte each)'),
       h('p', {}, h('label', { class: 'inline-label' }, 'Show charts and search results for ', country))),
     h('section', { class: 'panel' },
       h('h2', {}, 'Move to another device'),
@@ -599,6 +640,23 @@ function settings() {
     h('section', { class: 'panel' },
       h('h2', {}, 'About ads'),
       h('p', {}, 'Flipside has no ads. Audius songs and your own files never have any. YouTube videos play in YouTube\'s own player, and YouTube may show its ads there. Flipside can\'t remove those, and YouTube pauses when your phone screen locks.')));
+}
+
+/** What Flipside has worked out about the listener, in plain words. */
+function tasteView() {
+  const { sound, artists, listens, studied } = discover.summary();
+  const box = h('div', { class: 'taste' });
+  const bar = (label, value, low, high) => h('div', { class: 'taste-row' }, h('span', {}, label), h('span', { class: 'taste-bar', role: 'img', 'aria-label': `${Math.round(value * 100)} out of 100` }, h('i', { style: `width:${Math.round(value * 100)}%` })), h('span', { class: 'muted' }, value < 0.4 ? low : value > 0.6 ? high : 'In between'));
+  box.append(...[
+    h('p', { class: 'muted' }, sound ? `Learned from ${plural(listens, 'signal')}: songs you finish, skip, repeat and save. ${plural(studied, 'song')} analysed. This stays in this browser.` : 'Play a few songs to the end, or skip ones you don\'t like. Flipside learns the beat, bass and tone you enjoy. What it learns stays in this browser.'),
+    sound && h('p', {}, h('strong', {}, `Around ${sound.bpm} BPM`), artists.length ? `, with ${artists.join(', ')} on top` : ''),
+    sound && bar('Energy', sound.energy, 'Calm', 'High'), sound && bar('Bass', sound.bass, 'Light', 'Heavy'), sound && bar('Beat', sound.beat, 'Loose', 'Strong'),
+    sound && bar('Tone', sound.tone, 'Moody', 'Uplifting'), sound && bar('Brightness', sound.bright, 'Warm', 'Bright'),
+    listens > 0 && h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Forget your taste?', (close) => [
+      h('p', {}, 'Suggestions start over. Your playlists and history stay.'),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button danger', onclick: () => { discover.forget(); homeCache = null; kv.set('home', null).catch(() => {}); close(); render(); } }, 'Forget it'), h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep it'))]) }, 'Forget what you learned')),
+  ].filter(Boolean));
+  return box;
 }
 
 function saveBackup() {
@@ -661,7 +719,31 @@ const repeatButton = iconButton('repeat', 'Repeat', () => {
 const bigPlay = h('button', { type: 'button', class: 'big-play', onclick: play.toggle });
 $('controls').append(shuffleButton, iconButton('prev', 'Previous', play.previous, { size: 28 }), bigPlay, iconButton('next', 'Next', play.next, { size: 28 }), repeatButton);
 $('collapse').append(icon('down', 26));
-$('vol-icon').append(icon('volume', 20));
+
+let volumeBefore = 60;
+const muteButton = iconButton('volume', 'Mute', () => {
+  const now = state.settings.volume;
+  if (now) volumeBefore = now;
+  showVolume(now ? 0 : volumeBefore);
+}, { size: 20 });
+function showVolume(value) {
+  play.setVolume(value);
+  paintVolume();
+}
+function paintVolume() {
+  const value = state.settings.volume;
+  $('volume').value = value;
+  $('volume').style.setProperty('--fill', `${value}%`);
+  muteButton.replaceChildren(icon(value ? 'volume' : 'muted', 20));
+  muteButton.setAttribute('aria-label', value ? 'Mute' : 'Unmute');
+  muteButton.title = value ? 'Mute' : 'Unmute';
+}
+$('volume-box').prepend(muteButton);
+const lyricsButton = iconButton('mic', 'Lyrics', () => toggleSide('lyrics'), { size: 20 });
+const queueButton = iconButton('list', 'Queue', () => toggleSide('queue'), { size: 20 });
+const fullButton = iconButton('full', 'Full screen', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => toast('Full screen isn\'t allowed here.'))), { size: 20 });
+$('extras').prepend(lyricsButton, queueButton);
+$('extras').append(fullButton);
 
 const miniPlay = h('button', { type: 'button', class: 'icon mini', onclick: play.toggle });
 function paintNow() {
@@ -694,6 +776,88 @@ function paintState() {
   document.title = song && playing ? `${song.title} · Flipside` : 'Flipside';
 }
 
+// ----- the side panel: slides in from the right on computers, up from the bottom on phones -----
+
+function paintSide() {
+  const { sideOpen, sideWidth } = state.settings;
+  const drawer = document.body.classList.contains('drawer-open');
+  document.body.classList.toggle('side-open', sideOpen);
+  document.body.style.setProperty('--side', `${sideWidth}px`);
+  $('side-size').setAttribute('aria-valuenow', sideWidth);
+  $('side').inert = !small.matches && !sideOpen;
+  $('queue').inert = $('lyrics').inert = small.matches && !drawer;
+  $('drawer-grip').setAttribute('aria-expanded', String(drawer));
+  $('drawer-grip').setAttribute('aria-label', drawer ? 'Hide the queue and lyrics' : 'Show the queue and lyrics');
+  for (const [button, name] of [[lyricsButton, 'lyrics'], [queueButton, 'queue']]) {
+    button.classList.toggle('on', sideOpen && view === name);
+    button.setAttribute('aria-pressed', String(sideOpen && view === name));
+  }
+}
+function toggleSide(name) {
+  const open = !(state.settings.sideOpen && view === name);
+  if (open !== state.settings.sideOpen) document.body.classList.add('slides');
+  setSetting('sideOpen', open);
+  if (open) setView(name); else paintSide();
+}
+function setDrawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  paintSide();
+}
+small.addEventListener('change', paintSide);
+
+const setWidth = (px) => { state.settings.sideWidth = Math.round(Math.max(300, Math.min(620, innerWidth - 236 - 340, px))); paintSide(); };
+$('side-size').addEventListener('pointerdown', (e) => {
+  if (e.button) return;
+  e.preventDefault();
+  const el = e.currentTarget;
+  el.setPointerCapture(e.pointerId);
+  document.body.classList.add('sizing');
+  const move = (ev) => setWidth(innerWidth - ev.clientX);
+  const end = () => {
+    el.removeEventListener('pointermove', move);
+    document.body.classList.remove('sizing');
+    setSetting('sideWidth', state.settings.sideWidth);
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('lostpointercapture', end, { once: true });
+});
+$('side-size').addEventListener('keydown', (e) => {
+  const step = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  setWidth(state.settings.sideWidth + step);
+  setSetting('sideWidth', state.settings.sideWidth);
+});
+
+// Drag the top of the drawer, or tap it.
+$('drawer-grip').addEventListener('click', () => setDrawer(!document.body.classList.contains('drawer-open')));
+$('drawer-head').addEventListener('pointerdown', (e) => {
+  if (!small.matches || e.button) return;
+  const head = e.currentTarget, side = $('side');
+  const wasOpen = document.body.classList.contains('drawer-open');
+  const hidden = side.offsetHeight - head.offsetHeight;
+  let moved = false, y = e.clientY, speed = 0, last = e.timeStamp;
+  const move = (ev) => {
+    if (!moved && Math.abs(ev.clientY - e.clientY) < 7) return;
+    if (!moved) { moved = true; head.setPointerCapture(ev.pointerId); side.style.transition = 'none'; }
+    speed = (ev.clientY - y) / Math.max(1, ev.timeStamp - last);
+    y = ev.clientY; last = ev.timeStamp;
+    side.style.transform = `translateY(${Math.max(0, Math.min(hidden, (wasOpen ? 0 : hidden) + ev.clientY - e.clientY))}px)`;
+  };
+  const end = () => {
+    head.removeEventListener('pointermove', move);
+    removeEventListener('pointerup', end);
+    removeEventListener('pointercancel', end);
+    if (!moved) return;
+    side.style.transition = side.style.transform = '';
+    const travelled = y - e.clientY;
+    setDrawer(Math.abs(speed) > 0.4 ? speed < 0 : Math.abs(travelled) > hidden / 3 ? travelled < 0 : wasOpen);
+  };
+  head.addEventListener('pointermove', move);
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+});
+
 let dragging = false;
 function paintTime() {
   const { time: at, dur } = play.position();
@@ -709,7 +873,7 @@ $('seek').addEventListener('input', () => { dragging = true; paintTime(); });
 $('seek').addEventListener('change', () => { dragging = false; play.seek(($('seek').value / 1000) * play.position().dur); paintTime(); });
 setInterval(() => document.hidden || paintTime(), 500);
 
-$('volume').addEventListener('input', (e) => { play.setVolume(Number(e.target.value)); e.target.style.setProperty('--fill', `${e.target.value}%`); });
+$('volume').addEventListener('input', (e) => showVolume(Number(e.target.value)));
 
 function paintQueue() {
   const q = player.queue;
@@ -751,11 +915,12 @@ function paintQueue() {
 let view = 'queue';
 const clearButton = h('button', { type: 'button', class: 'link', onclick: () => { player.queue.clearUpcoming(); play.queueChanged(); } }, 'Clear');
 const viewButtons = [['queue', 'Up next'], ['lyrics', 'Lyrics']].map(([name, label]) =>
-  h('button', { type: 'button', class: 'side-tab', 'aria-pressed': String(name === view), 'aria-controls': name, dataset: { view: name }, onclick: () => setView(name) }, label));
+  h('button', { type: 'button', class: 'side-tab', 'aria-pressed': String(name === view), 'aria-controls': name, dataset: { view: name }, onclick: () => { setView(name); if (small.matches) setDrawer(true); } }, label));
 $('side-tabs').append(...viewButtons, clearButton);
 
 function setView(name) {
   view = name;
+  paintSide();
   viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === name)));
   $('queue').hidden = name !== 'queue';
   $('lyrics').hidden = name !== 'lyrics';
@@ -763,14 +928,19 @@ function setView(name) {
   paintLyrics();
 }
 
-let sung = { id: null, words: null, timed: null, line: -1 };
+let sung = { id: null, words: null, why: '', line: -1 };
+function jumpTo(line) {
+  handsOff = 0;
+  play.seek(Math.max(0, line.at + shiftOf(sung.id)));
+  if (!player.playing && !player.loading) play.toggle();
+}
 let handsOff = 0; // someone is scrolling the words, so don't pull them back yet
 for (const type of ['wheel', 'touchmove', 'pointerdown']) $('lyrics').addEventListener(type, () => { handsOff = Date.now() + 4000; }, { passive: true });
 
 async function paintLyrics() {
   const song = player.queue.current;
   if (view !== 'lyrics' || !song || sung.id === song.id) return;
-  const mine = sung = { id: song.id, words: null, timed: null, line: -1 };
+  const mine = sung = { id: song.id, words: null, why: '', line: -1 };
   const say = (...content) => $('lyrics').replaceChildren(h('p', { class: 'muted', role: 'status' }, content));
   $('lyrics').scrollTop = 0;
   say('Looking for the lyrics…');
@@ -786,24 +956,38 @@ async function paintLyrics() {
   }
 }
 
-/** Lights up the line being sung. Only possible when this recording is as long as the one the lyrics were timed to. */
+const shiftOf = (id) => state.settings.shifts[id] || 0;
+function shiftLyrics(by) {
+  const { [sung.id]: old = 0, ...rest } = state.settings.shifts;
+  setSetting('shifts', Object.fromEntries([...Object.entries(rest).slice(-200), [sung.id, old + by]]));
+  sung.line = -1;
+  handsOff = 0;
+  followLyrics();
+}
+
+/** Lights up the line being sung, and lets a tap on any line move the song there. A 30-second preview can't do either. */
 function followLyrics() {
   const { words } = sung;
   if (view !== 'lyrics' || !words) return;
   const { time: at, dur } = play.position();
-  const timed = words.timed.length > 0 && !player.preview && dur > 0 && Math.abs(dur - words.dur) <= 3;
+  const timed = words.timed.length > 0 && !player.preview && dur > 31 && Math.abs(dur - words.dur) <= 120;
+  const why = timed ? 'timed' : player.preview ? 'preview' : 'plain';
   const box = $('lyrics');
-  if (timed !== sung.timed) {
-    sung.timed = timed;
+  if (why !== sung.why) {
+    sung.why = why;
     sung.line = -1;
-    box.replaceChildren(
+    box.replaceChildren(...[
+      why === 'preview' && h('p', { class: 'muted' }, 'This is a 30-second preview, so lines can\'t move the song yet. ', h('button', { type: 'button', class: 'link', onclick: () => chooseVersion(player.queue.current) }, 'Get the full song')),
+      timed && h('p', { class: 'muted lyric-tools' }, 'Tap a line to go there. Words off?',
+        h('button', { type: 'button', class: 'link', onclick: () => shiftLyrics(-1) }, '1 s earlier'), h('button', { type: 'button', class: 'link', onclick: () => shiftLyrics(1) }, '1 s later')),
       h('ol', { class: timed ? 'words timed' : 'words' }, timed
-        ? words.timed.map((l) => h('li', {}, l.text ? h('button', { type: 'button', onclick: () => { handsOff = 0; play.seek(l.at); } }, l.text) : '♪'))
+        ? words.timed.map((l) => h('li', {}, h('button', { type: 'button', 'aria-label': l.text ? null : 'Music', onclick: () => jumpTo(l) }, l.text || '♪')))
         : words.lines.map((l) => h('li', {}, l))),
-      h('p', { class: 'muted' }, 'Lyrics from ', h('a', { href: 'https://lrclib.net', target: '_blank', rel: 'noopener' }, 'LRCLIB'), ', added by listeners.'));
+      h('p', { class: 'muted' }, 'Lyrics from ', h('a', { href: 'https://lrclib.net', target: '_blank', rel: 'noopener' }, 'LRCLIB'), ', added by listeners.'),
+    ].filter(Boolean));
   }
   if (!timed) return;
-  const line = words.timed.findLastIndex((l) => l.at <= at + 0.25);
+  const line = words.timed.findLastIndex((l) => l.at + shiftOf(sung.id) <= at + 0.25);
   if (line === sung.line) return;
   const items = box.querySelectorAll('.words > li');
   items[sung.line]?.removeAttribute('aria-current');
@@ -843,13 +1027,13 @@ function startDrag(e) {
   document.addEventListener('pointercancel', end);
 }
 
-const small = matchMedia('(max-width: 999px)');
 function openPlayer() {
-  if (!small.matches || document.body.classList.contains('player-open')) return;
+  if (!small.matches) { setSetting('sideOpen', true); paintSide(); return; }
+  if (document.body.classList.contains('player-open')) return;
   document.body.classList.add('player-open');
   history.pushState({ player: true }, '');
 }
-function closePlayer() { document.body.classList.remove('player-open'); }
+function closePlayer() { document.body.classList.remove('player-open'); setDrawer(false); }
 $('collapse').addEventListener('click', () => (history.state?.player ? history.back() : closePlayer()));
 addEventListener('popstate', closePlayer);
 
@@ -860,7 +1044,7 @@ on('player', paintState);
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, button, a, dialog, summary') || e.ctrlKey || e.metaKey || e.altKey) return;
   const { time: at } = play.position();
-  const keys = { ' ': play.toggle, ArrowRight: () => play.seek(at + 10), ArrowLeft: () => play.seek(Math.max(0, at - 10)), n: play.next, p: play.previous, s: () => shuffleButton.click() };
+  const keys = { ' ': play.toggle, ArrowRight: () => play.seek(at + 10), ArrowLeft: () => play.seek(Math.max(0, at - 10)), n: play.next, p: play.previous, s: () => shuffleButton.click(), l: () => lyricsButton.click(), q: () => queueButton.click(), m: () => muteButton.click() };
   if (keys[e.key] && player.queue.current) { e.preventDefault(); keys[e.key](); }
 });
 
@@ -887,8 +1071,9 @@ async function syncAll() {
 
 await loadStore();
 await play.restoreSession();
-$('volume').value = state.settings.volume;
-$('volume').style.setProperty('--fill', `${state.settings.volume}%`);
+await discover.loadTaste();
+paintVolume();
+paintSide();
 render();
 paintQueue();
 paintNow();

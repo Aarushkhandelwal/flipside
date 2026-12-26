@@ -30,17 +30,31 @@
       <div class="spotify" id="spotify"></div>
       <div class="cover" id="cover"></div>
     </div>
-    <div class="now" id="now"></div>
-    <div class="preview-note" id="preview-note"></div>
-    <div class="seek">
-      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position in song">
-      <div class="times"><span id="time">0:00</span><span id="dur">0:00</span></div>
+    <div class="bar">
+      <div class="song">
+        <div class="now" id="now"></div>
+        <div class="preview-note" id="preview-note"></div>
+      </div>
+      <div class="middle">
+        <div class="seek">
+          <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position in song">
+          <div class="times"><span id="time">0:00</span><span id="dur">0:00</span></div>
+        </div>
+        <div class="controls" id="controls"></div>
+      </div>
+      <div class="extras" id="extras">
+        <div class="volume" id="volume-box"><input type="range" id="volume" min="0" max="100" aria-label="Volume"></div>
+      </div>
     </div>
-    <div class="controls" id="controls"></div>
-    <label class="volume"><span id="vol-icon"></span><input type="range" id="volume" min="0" max="100" aria-label="Volume"></label>
-    <div class="side-tabs" id="side-tabs"></div>
-    <div class="queue" id="queue" tabindex="-1"></div>
-    <div class="lyrics" id="lyrics" tabindex="-1" hidden></div>
+    <div class="side" id="side">
+      <div class="side-size" id="side-size" role="separator" aria-orientation="vertical" aria-label="Panel width. Use the left and right arrow keys." aria-valuemin="300" aria-valuemax="620" tabindex="0"></div>
+      <div class="drawer-head" id="drawer-head">
+        <button type="button" class="drawer-grip" id="drawer-grip" aria-label="Show the queue and lyrics" aria-expanded="false"></button>
+        <div class="side-tabs" id="side-tabs"></div>
+      </div>
+      <div class="queue" id="queue" tabindex="-1"></div>
+      <div class="lyrics" id="lyrics" tabindex="-1" hidden></div>
+    </div>
   </section>
 
   <dialog id="sheet"></dialog>

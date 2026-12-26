@@ -4,7 +4,8 @@
 import { Queue } from './queue.js';
 import { state, kv, files, emit, remember, setSetting } from './store.js';
 import { youtubeApi, spotifyApi } from './embed.js';
-import { resolve, applePreview, nextAlternative, audiusUrl, similar } from './sources.js';
+import { resolve, applePreview, nextAlternative, audiusUrl, hasKey } from './sources.js';
+import { similar, reorder } from './discover.js';
 
 const audio = new Audio();
 audio.preload = 'auto';
@@ -26,6 +27,19 @@ let ytReady = null;
 let ytStarting = false;
 
 const update = () => emit('player');
+
+// ---- how much of each song gets heard ----
+let listen = null; // { song, heard }
+setInterval(() => { if (listen && player.playing && !player.loading) listen.heard++; }, 1000);
+/** Reports the song being left. `how` is 'done', 'skip' or 'left'. */
+function leave(how) {
+  const was = listen;
+  listen = null;
+  if (!was) return;
+  const { dur } = position();
+  emit('heard', { song: was.song, heard: was.heard, dur: dur || was.song.dur, how, preview: player.preview });
+  if (how === 'skip' && player.queue.resuggest(reorder)) queueChanged();
+}
 
 export async function restoreSession() {
   const saved = await kv.get('session').catch(() => null);
@@ -147,6 +161,7 @@ function stopEngines() {
 }
 
 function failed(song, message) {
+  listen = null;
   player.loadedId = null;
   setPlaying(false);
   emit('toast', song ? `${message} (${song.title})` : message);
@@ -157,6 +172,7 @@ function failed(song, message) {
 export async function load(song = player.queue.current, source = null) {
   if (!song) return;
   const mine = ++token;
+  leave('left');
   stopEngines();
   player.engine = null;
   player.loadedId = null;
@@ -195,6 +211,7 @@ export async function load(song = player.queue.current, source = null) {
     }
     if (mine !== token) return;
     player.loadedId = song.id;
+    listen = { song, heard: 0 };
     remember(song);
     describe(song);
     keepGoing(song);
@@ -225,7 +242,7 @@ function describe(song) {
 async function keepGoing(song) {
   const q = player.queue;
   if (!state.settings.radio || q.repeat !== 'off' || q.upcoming.length > 1) return;
-  const more = await similar(song).catch(() => []);
+  const more = await similar(song, 6, hasKey() || player.preview).catch(() => []);
   if (player.queue !== q || q.upcoming.length > 1) return;
   const have = new Set(q.items.map((i) => i.song.id));
   const fresh = more.filter((s) => !have.has(s.id));
@@ -233,6 +250,7 @@ async function keepGoing(song) {
 }
 
 function ended() {
+  leave('done');
   setPlaying(false);
   const song = player.queue.next(true);
   if (!song) return;
@@ -257,6 +275,7 @@ export function toggle() {
   else player.playing ? audio.pause() : audio.play().catch(() => {});
 }
 export function next() {
+  leave('skip');
   if (player.queue.next()) { queueChanged(); load(); }
 }
 export function previous() {

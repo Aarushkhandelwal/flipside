@@ -5,7 +5,7 @@
 import { state, emit, setMatch, addTo, playlist, updatePlaylist, createPlaylist, newId, files } from './store.js';
 import { songKey, parseSongList, fromFileName, readId3 } from './parse.js';
 import { rank, searchText } from './match.js';
-import { shuffled } from './queue.js';
+import { namesFor, plainTitle } from './lyrics.js';
 import * as youtube from './youtube.js';
 
 const APP = 'Flipside';
@@ -32,7 +32,10 @@ const helper = (name, params) => readJson(`/api/${name}?${new URLSearchParams(pa
 
 // ---- shaping ----
 const fromSpotify = (t) => ({ id: `sp:${t.id}`, src: 'match', title: t.title, artist: t.artist, art: t.art, dur: t.dur });
-const fromApple = (t) => ({ id: `it:${t.id}`, src: 'match', title: t.title, artist: t.artist, art: (t.art || '').replace('100x100bb', '300x300bb'), dur: t.dur });
+const fromApple = (t) => ({ id: `it:${t.id}`, src: 'match', title: t.title, artist: t.artist, art: (t.art || '').replace('100x100bb', '300x300bb'), dur: t.dur, ...(t.genre && { genre: t.genre }), ...(t.pre && { pre: t.pre }) });
+const fromStore = (r) => fromApple({
+  id: r.trackId, title: r.trackName, artist: r.artistName, art: r.artworkUrl100, dur: Math.round((r.trackTimeMillis || 0) / 1000), genre: r.primaryGenreName, pre: r.previewUrl,
+});
 export const fromVideo = (v) => ({
   id: `yt:${v.vid}`, src: 'youtube', ref: v.vid, title: v.title, artist: v.channel.replace(/ - Topic$/, ''), art: v.art, dur: v.dur, at: Date.now(),
 });
@@ -45,7 +48,7 @@ export async function searchSongs(q, extra = {}) {
   const body = await readJson(`https://itunes.apple.com/search?${new URLSearchParams({ term: q, media: 'music', entity: 'song', limit: 20, country: state.settings.country, ...extra })}`);
   const seen = new Set();
   return body.results
-    .map((r) => fromApple({ id: r.trackId, title: r.trackName, artist: r.artistName, art: r.artworkUrl100, dur: Math.round((r.trackTimeMillis || 0) / 1000) }))
+    .map(fromStore)
     .filter((s) => s.title && !seen.has(songKey(s)) && seen.add(songKey(s)));
 }
 
@@ -124,6 +127,7 @@ async function withoutKey(song) {
 }
 
 export async function applePreview(song) {
+  if (song.pre) return { src: 'preview', ref: song.pre };
   const query = song.id.startsWith('it:')
     ? `lookup?${new URLSearchParams({ id: song.id.slice(3), country: state.settings.country })}`
     : `search?${new URLSearchParams({ term: searchText(song), media: 'music', entity: 'song', limit: 5, country: state.settings.country })}`;
@@ -132,6 +136,20 @@ export async function applePreview(song) {
   const hit = results.find((r) => r.previewUrl && (song.id.startsWith('it:') || songKey({ title: r.trackName, artist: r.artistName }) === wanted));
   if (hit) return { src: 'preview', ref: hit.previewUrl };
   throw Object.assign(new Error(`Couldn't find "${song.title}" by itself.`), { code: 'none' });
+}
+
+/** A clip that's close enough to judge how a song sounds, even when its title is messy. Not for playing: it may be another edition. */
+export async function findClip(song) {
+  if (song.pre) return { ref: song.pre, genre: song.genre };
+  if (song.id.startsWith('it:')) return enrich([song]).then(([s]) => ({ ref: s.pre, genre: s.genre }));
+  if (/\b(remix|slowed|sped|reverb|lo-?fi|mashup|nightcore)\b/i.test(song.title)) throw new Error('A changed version sounds different from the original.');
+  const names = namesFor(song);
+  const [{ title, artists }] = names;
+  const { results = [] } = await readJson(`https://itunes.apple.com/search?${new URLSearchParams({ term: `${artists[0] || ''} ${title}`.trim(), media: 'music', entity: 'song', limit: 8, country: state.settings.country })}`);
+  const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  const hit = results.find((r) => r.previewUrl && names.some((n) => plain(n.title) === plain(plainTitle(r.trackName)) && n.artists.some((a) => plain(r.artistName).includes(plain(a)))));
+  if (!hit) throw new Error('No clip.');
+  return { ref: hit.previewUrl, genre: hit.primaryGenreName };
 }
 
 /** When a video won't play here, move on to the next best one. */
@@ -222,61 +240,24 @@ export async function importAudio(list, target = 'mine') {
   return { added: addTo(target, songs), bad };
 }
 
-// ---- recommendations ----
-const mainArtist = (s) => (s.artist || '').split(/,|&|;| feat\.? | x /i)[0].trim();
+// ---- what suggestions are made from ----
+export const related = (artist) => helper('related', { artist });
 
-function favouriteArtists() {
-  const points = new Map();
-  const give = (song, n) => {
-    const a = mainArtist(song);
-    if (a) points.set(a, (points.get(a) || 0) + n);
-  };
-  state.history.slice(0, 60).forEach((h) => give(h.song, 2));
-  state.playlists.forEach((p) => p.songIds.forEach((id) => state.songs[id] && give(state.songs[id], p.id === 'mine' ? 1.5 : 1)));
-  return [...points].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+/** Chart entries are only names. This adds their genre, length and clip, in one request. */
+export async function enrich(songs) {
+  const ids = songs.filter((s) => s.id.startsWith('it:')).map((s) => s.id.slice(3));
+  if (!ids.length) return songs;
+  const { results = [] } = await readJson(`https://itunes.apple.com/lookup?${new URLSearchParams({ id: ids.join(), country: state.settings.country })}`);
+  const full = new Map(results.filter((r) => r.trackId).map((r) => [`it:${r.trackId}`, fromStore(r)]));
+  return songs.map((s) => full.get(s.id) || s);
 }
 
-async function songsNear(artists, limit) {
-  const known = new Set([...Object.values(state.songs), ...state.history.map((h) => h.song)].map(songKey));
-  const lists = await Promise.all(artists.map((a) =>
-    searchSongs(a, { attribute: 'artistTerm', limit: 12 })
-      .then((songs) => shuffled(songs.filter((s) => s.artist.toLowerCase().includes(a.toLowerCase()))))
-      .catch(() => [])));
-  const out = [];
-  for (let round = 0; round < 6 && out.length < limit; round++) {
-    for (const songs of lists) {
-      const s = songs[round];
-      if (s && !known.has(songKey(s))) { known.add(songKey(s)); out.push(s); }
-    }
-  }
-  return out.slice(0, limit);
-}
-
-/** Songs by artists close to the ones played most. Empty until there's something to go on. */
-export async function recommend() {
-  const top = favouriteArtists().slice(0, 12);
-  if (!top.length) return { because: [], songs: [] };
-  // Small artists may have no related list, so ask about a few and keep three that do.
-  const asked = [top[0], ...shuffled(top.slice(1)).slice(0, 5)];
-  const answers = await Promise.all(asked.map(async (a) => [a, await helper('related', { artist: a }).catch(() => [])]));
-  const useful = answers.filter(([, list]) => list.length).slice(0, 3);
-  const seeds = (useful.length ? useful : answers.slice(0, 1)).map(([a]) => a);
-  const related = useful.map(([, list]) => list);
-  const known = new Set(top.map((a) => a.toLowerCase()));
-  const artists = [...new Set(related.flatMap((list) => shuffled(list.filter((a) => !known.has(a.toLowerCase())).slice(0, 8)).slice(0, 3)))];
-  return { because: seeds, songs: await songsNear([...artists, seeds[0]].slice(0, 9), 24) };
-}
-
-/** More music like one song, for "keep playing" and "Play similar songs". */
-export async function similar(song, limit = 12) {
+/** Free full songs near this one, for listeners without a key. */
+export async function freeSimilar(song, limit) {
   if (song.src === 'audius') return (await audius(`tracks/${encodeURIComponent(song.ref)}/related`, { limit })).filter((s) => s.id !== song.id);
-  const artist = mainArtist(song);
-  if (!hasKey()) { // without a key only full free tracks can play on their own
-    const found = artist ? await searchAudius(artist, limit).catch(() => []) : [];
-    return found.length ? found : (await trending()).slice(0, limit);
-  }
-  const related = artist ? await helper('related', { artist }).catch(() => []) : [];
-  return songsNear([artist, ...shuffled(related).slice(0, 4)].filter(Boolean), limit);
+  const artist = (song.artist || '').split(/,|&|;| feat\.? | x /i)[0].trim();
+  const found = artist ? await searchAudius(artist, limit).catch(() => []) : [];
+  return found.length ? found : (await trending()).slice(0, limit);
 }
 
 /** Most played songs in the listener's country, or iTunes best sellers if that chart is unavailable. */

@@ -54,7 +54,7 @@ const blank = () => ({
   playlists: [{ id: 'mine', name: 'My songs', songIds: [] }],
   history: [], // newest first: { song, at }
   matches: {}, // song id -> which recording plays for it
-  settings: { ytKey: '', country: guessCountry(), radio: true, volume: 100 },
+  settings: { ytKey: '', country: guessCountry(), radio: true, study: true, volume: 100, sideOpen: true, sideWidth: 380, shifts: {} },
 });
 
 export const state = blank();
@@ -150,6 +150,9 @@ export function deletePlaylist(id) {
   }
   changed();
 }
+
+/** Someone chose to keep this song, which says they like it. */
+export const saved = (song, playlistId) => emit('saved', { song, mine: playlistId === 'mine' });
 
 export function remember(song) {
   state.history = [{ song, at: Date.now() }, ...state.history.filter((h) => h.song.id !== song.id)].slice(0, 100);

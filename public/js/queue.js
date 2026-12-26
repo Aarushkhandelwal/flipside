@@ -75,6 +75,19 @@ export class Queue {
     if (!this.shuffle) this.items.forEach((it, i) => { it.order = i; });
   }
 
+  /** Lets `sort` rearrange the suggested songs waiting at the end. Songs someone picked stay put. */
+  resuggest(sort) {
+    let from = this.items.length;
+    while (from > this.pos + 1 && this.items[from - 1].song.auto) from--;
+    const tail = this.items.slice(from);
+    if (tail.length < 2) return false;
+    const orders = tail.map((i) => i.order).sort((a, b) => a - b);
+    const place = new Map(sort(tail.map((i) => i.song)).map((s, i) => [s, i]));
+    tail.sort((a, b) => place.get(a.song) - place.get(b.song)).forEach((item, i) => { item.order = orders[i]; });
+    this.items.splice(from, tail.length, ...tail);
+    return true;
+  }
+
   clearUpcoming() { this.items.length = this.pos + 1; }
 
   jump(qid) {
