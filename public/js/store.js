@@ -172,13 +172,14 @@ export function setSetting(key, value) {
 }
 
 // ---- moving to another device ----
-export function backup() {
+export function backup(extra) {
   const own = (id) => id.startsWith('f:');
   return JSON.stringify({
     flipside: 1,
     songs: Object.fromEntries(Object.entries(state.songs).filter(([id]) => !own(id))),
     playlists: state.playlists.map((p) => ({ ...p, songIds: p.songIds.filter((id) => !own(id)) })),
     matches: state.matches,
+    ...extra,
   });
 }
 

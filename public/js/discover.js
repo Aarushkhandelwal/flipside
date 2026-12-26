@@ -6,9 +6,11 @@ import { songKey } from './parse.js';
 import { shuffled } from './queue.js';
 import { RATE, scaled } from './sound.js';
 import { weigh, profile, arrange, average, score } from './taste.js';
+import { PERIODS, emptyDiary, note, tally, favoured, mergeDiary } from './stats.js';
 import * as music from './sources.js';
 
-let taste = { events: [], seen: {} };
+let taste = { events: [], seen: {}, since: 0 };
+let diary = emptyDiary();
 let sounds = {}; // songKey -> how it sounds
 let timer;
 const save = () => { clearTimeout(timer); timer = setTimeout(() => { kv.set('taste', taste).catch(() => {}); kv.set('sounds', sounds).catch(() => {}); }, 800); };
@@ -16,6 +18,7 @@ const save = () => { clearTimeout(timer); timer = setTimeout(() => { kv.set('tas
 export async function loadTaste() {
   taste = { ...taste, ...await kv.get('taste').catch(() => null) };
   sounds = await kv.get('sounds').catch(() => null) || {};
+  diary = await kv.get('plays').catch(() => null) || diary;
 }
 const current = () => profile(taste.events, sounds);
 
@@ -74,17 +77,28 @@ async function study(songs, limit) {
 const allowance = () => (navigator.connection?.saveData || navigator.connection?.type === 'cellular' ? 6 : 18);
 
 // ---- learning ----
-function learn(song, w) {
+function learn(song, w, at = Date.now()) {
   if (!song || !w) return;
-  taste.events.push({ key: songKey(song), artist: song.artist || '', genre: song.genre || '', w, at: Date.now() });
-  taste.events = taste.events.slice(-600);
+  taste.events.push({ key: songKey(song), artist: song.artist || '', genre: song.genre || '', w, at });
+  taste.events = taste.events.slice(-3000);
   save();
   soundOf(song).then(() => emit('taste'));
 }
-on('heard', (listen) => learn(listen.song, weigh(listen)));
+on('heard', (listen) => {
+  learn(listen.song, weigh(listen), listen.at);
+  if (!note(diary, listen, listen.at)) return;
+  kv.set('plays', diary).catch(() => {});
+  emit('stats');
+});
 on('saved', ({ song, mine }) => learn(song, mine ? 1.5 : 1));
 export function notForMe(song) { learn(song, -2); }
-export function forget() { taste = { events: [], seen: {} }; save(); emit('taste'); }
+export function forget() { taste = { events: [], seen: {}, since: Date.now() }; save(); emit('taste'); }
+
+// ---- top songs ----
+export const topOf = (period) => tally(diary, PERIODS[period][1]);
+export const playsForBackup = () => ({ songs: Object.fromEntries(Object.entries(diary.songs).filter(([, s]) => s.src !== 'file')), days: diary.days });
+export function restorePlays(other) { mergeDiary(diary, other); kv.set('plays', diary).catch(() => {}); emit('stats'); }
+export function clearPlays() { diary = emptyDiary(); kv.set('plays', diary).catch(() => {}); emit('stats'); }
 
 /** What has been learned, for showing to the listener. */
 export function summary() {
@@ -98,7 +112,9 @@ const lead = (s) => (s.artist || '').split(/,|&|;| feat\.? | x /i)[0].trim();
 function favourites(now) {
   const points = new Map(), names = new Map();
   const give = (song, n) => { const a = lead(song), k = a.toLowerCase(); if (a) { names.set(k, a); points.set(k, (points.get(k) || 0) + n); } };
-  state.history.slice(0, 60).forEach((x) => give(x.song, 1));
+  // Plays this week count five times as much as plays from months ago.
+  favoured(diary, taste.since).forEach(({ song, points: n }) => give(song, 2 * n));
+  state.history.slice(0, 60).forEach((x) => x.at > taste.since && give(x.song, 0.3));
   state.playlists.forEach((p) => p.songIds.forEach((id) => state.songs[id] && give(state.songs[id], p.id === 'mine' ? 1.5 : 1)));
   for (const [k, n] of points) points.set(k, Math.sqrt(n) * (1 + 1.5 * (now.artists.get(k) || 0)));
   return [...points].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k]) => names.get(k));
@@ -109,7 +125,7 @@ async function withLibrary() {
   const own = shuffled(Object.values(state.songs));
   if (taste.events.length < 40) await study(own, 5);
   const now = Date.now();
-  const hints = own.map((s) => ({ key: songKey(s), artist: '', genre: s.genre || '', w: isMine(s.id) ? 0.6 : 0.4, at: now - 3 * 3600e3 }));
+  const hints = own.map((s) => ({ key: songKey(s), artist: '', genre: s.genre || '', w: isMine(s.id) ? 0.6 : 0.4, at: now - 10 * 86400e3 }));
   return profile([...hints.filter((x) => sounds[x.key]), ...taste.events], sounds);
 }
 

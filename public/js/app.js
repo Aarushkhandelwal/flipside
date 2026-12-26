@@ -11,6 +11,7 @@ import { suggest } from './suggest.js';
 import { findLyrics } from './lyrics.js';
 import * as discover from './discover.js';
 import { VIBES, traits } from './taste.js';
+import { PERIODS } from './stats.js';
 
 const { player } = play;
 const $ = (id) => document.getElementById(id);
@@ -589,6 +590,61 @@ async function addText(text, button, to = 'mine') {
   });
 }
 
+// ----- stats -----
+
+let period = 'week';
+const spent = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} hr ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${Math.round(s)} sec`);
+
+function stats() {
+  const box = h('div', { class: 'stack', id: 'stats' });
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Period' }, Object.entries(PERIODS).map(([id, [label]]) =>
+    h('button', { type: 'button', class: 'chip', dataset: { period: id }, onclick: () => { period = id; paintStats(); } }, label)));
+  setTimeout(paintStats);
+  return page('Your stats', chips, box);
+}
+
+/** Refreshed after every song, so it's always up to date. */
+function paintStats() {
+  const box = $('stats');
+  if (!box) return;
+  document.querySelectorAll('[data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === period)));
+  const [label, days] = PERIODS[period];
+  const { songs, artists, plays, seconds } = discover.topOf(period);
+  const top = songs.slice(0, 50), list = top.map((r) => r.song);
+  if (!top.length) {
+    box.replaceChildren(h('p', { class: 'muted' }, `No plays in the last ${days} days yet. A song counts after 30 seconds, and this page updates after each one.`));
+    return;
+  }
+  const save = () => {
+    const p = createPlaylist(`My top songs, ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`);
+    addTo(p.id, list);
+    go(`playlist/${p.id}`);
+  };
+  box.replaceChildren(
+    h('div', { class: 'stat-intro' },
+      h('p', { class: 'stat-line' }, h('strong', {}, plural(plays, 'play')), ', ', h('strong', {}, plural(songs.length, 'song')), ' and ', h('strong', {}, spent(seconds)), ` in the last ${days} days`),
+      h('p', { class: 'muted' }, 'Updates after every song. Suggestions follow this week\'s songs most, then this month\'s, then the year\'s.'),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button', onclick: () => play.playSongs(list, player.queue.shuffle ? null : 0) }, icon('play', 18), 'Play these'),
+        h('button', { type: 'button', class: 'button quiet', onclick: save }, 'Save as playlist'))),
+    h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Top songs')),
+      h('ol', { class: 'rows' }, top.map((r, i) => h('li', { class: r.song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: r.song.id } },
+        h('button', { type: 'button', class: 'row-main', 'aria-label': `Number ${i + 1}: play ${r.song.title} by ${r.song.artist}. ${plural(r.plays, 'play')}.`, onclick: () => play.playSongs(list, i) },
+          h('span', { class: 'rank' }, String(i + 1)), art(r.song),
+          h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, r.song.title), h('span', { class: 'row-sub' }, r.song.artist))),
+        h('span', { class: 'row-dur' }, plural(r.plays, 'play')),
+        iconButton('more', `More for ${r.song.title}`, () => songMenu(r.song), { size: 20 }))))),
+    h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Top artists')),
+      h('ol', { class: 'rows' }, artists.slice(0, 10).map((a, i) => h('li', { class: 'chart-row' },
+        h('a', { class: 'row-main artist', href: `#search?q=${encodeURIComponent(a.name)}` }, h('span', { class: 'rank' }, String(i + 1)), h('span', { class: 'row-title' }, a.name)),
+        h('span', { class: 'row-dur' }, `${plural(a.plays, 'play')}, ${spent(a.seconds)}`))))),
+    h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Clear your stats?', (close) => [
+      h('p', {}, 'This deletes the play counts for every period. It can\'t be undone.'),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button danger', onclick: () => { discover.clearPlays(); close(); } }, 'Clear stats'), h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep them'))]) }, 'Clear stats')));
+}
+on('stats', paintStats);
+document.addEventListener('visibilitychange', () => document.hidden || paintStats()); // the day may have changed
+
 // ----- settings -----
 
 const COUNTRIES = ['in', 'us', 'gb', 'ca', 'au', 'ae', 'pk', 'bd', 'np', 'lk', 'de', 'fr', 'es', 'it', 'nl', 'se', 'br', 'mx', 'jp', 'kr', 'id', 'ph', 'my', 'sg', 'za', 'ng', 'ke', 'nz', 'ie'];
@@ -602,7 +658,10 @@ function settings() {
   const country = h('select', { id: 'country', onchange: () => setSetting('country', country.value) }, list.map((c) => h('option', { value: c }, countryName(c))));
   country.value = state.settings.country;
   const restoreInput = fileInput('.json,application/json', false, ([file]) => attempt(null, null, async () => {
-    toast(`Restored. ${plural(restore(await file.text()), 'song')} added.`);
+    const text = await file.text();
+    const added = restore(text);
+    discover.restorePlays(JSON.parse(text).plays);
+    toast(`Restored. ${plural(added, 'song')} added.`);
   }));
   const out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   return page('Settings',
@@ -635,8 +694,8 @@ function settings() {
       h('p', {}, h('label', { class: 'inline-label' }, 'Show charts and search results for ', country))),
     h('section', { class: 'panel' },
       h('h2', {}, 'Move to another device'),
-      h('p', { class: 'muted' }, 'Your playlists live in this browser. Save them to a file here, then open Flipside on your phone and load that file. Songs you added from your device and your YouTube key aren\'t in the file.'),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: saveBackup }, 'Save playlists to a file'), restoreInput.label('Load a file'))),
+      h('p', { class: 'muted' }, 'Your playlists and stats live in this browser. Save them to a file here, then open Flipside on your phone and load that file. Songs you added from your device and your YouTube key aren\'t in the file.'),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: saveBackup }, 'Save playlists and stats to a file'), restoreInput.label('Load a file'))),
     h('section', { class: 'panel' },
       h('h2', {}, 'About ads'),
       h('p', {}, 'Flipside has no ads. Audius songs and your own files never have any. YouTube videos play in YouTube\'s own player, and YouTube may show its ads there. Flipside can\'t remove those, and YouTube pauses when your phone screen locks.')));
@@ -653,21 +712,21 @@ function tasteView() {
     sound && bar('Energy', sound.energy, 'Calm', 'High'), sound && bar('Bass', sound.bass, 'Light', 'Heavy'), sound && bar('Beat', sound.beat, 'Loose', 'Strong'),
     sound && bar('Tone', sound.tone, 'Moody', 'Uplifting'), sound && bar('Brightness', sound.bright, 'Warm', 'Bright'),
     listens > 0 && h('div', {}, h('button', { type: 'button', class: 'button quiet', onclick: () => sheet('Forget your taste?', (close) => [
-      h('p', {}, 'Suggestions start over. Your playlists and history stay.'),
+      h('p', {}, 'Suggestions start over from your playlists. Your playlists and stats stay.'),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button danger', onclick: () => { discover.forget(); homeCache = null; kv.set('home', null).catch(() => {}); close(); render(); } }, 'Forget it'), h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Keep it'))]) }, 'Forget what you learned')),
   ].filter(Boolean));
   return box;
 }
 
 function saveBackup() {
-  const url = URL.createObjectURL(new Blob([backup()], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([backup({ plays: discover.playsForBackup() })], { type: 'application/json' }));
   h('a', { href: url, download: `flipside-${new Date().toISOString().slice(0, 10)}.json` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 // ================= moving between pages =================
 
-const TABS = [['home', 'Home', 'home'], ['search', 'Search', 'search'], ['library', 'Library', 'library'], ['add', 'Add', 'add'], ['settings', 'Settings', 'settings']];
+const TABS = [['home', 'Home', 'home'], ['search', 'Search', 'search'], ['library', 'Library', 'library'], ['add', 'Add', 'add'], ['stats', 'Stats', 'stats'], ['settings', 'Settings', 'settings']];
 const go = (path) => { if (location.hash === `#${path}`) render(); else location.hash = path; };
 
 function route() {
@@ -678,7 +737,7 @@ function route() {
 
 function render() {
   const { name, id, params } = route();
-  const views = { home, search: () => search(params), library, add: () => addPage(params), settings, playlist: () => playlistPage(id) };
+  const views = { home, search: () => search(params), library, add: () => addPage(params), stats, settings, playlist: () => playlistPage(id) };
   main.dataset.page = name;
   main.replaceChildren(...[(views[name] || home)()].flat(Infinity).filter(Boolean));
   paintNav();
@@ -1072,6 +1131,7 @@ async function syncAll() {
 await loadStore();
 await play.restoreSession();
 await discover.loadTaste();
+play.countUnfinished();
 paintVolume();
 paintSide();
 render();

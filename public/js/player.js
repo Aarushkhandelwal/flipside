@@ -29,13 +29,52 @@ let ytStarting = false;
 const update = () => emit('player');
 
 // ---- how much of each song gets heard ----
-let listen = null; // { song, heard }
-setInterval(() => { if (listen && player.playing && !player.loading) listen.heard++; }, 1000);
+let listen = null; // { id, song, heard }
+let countedAt = Date.now();
+/** Adds the time since the last count. Uses the clock, because browsers slow timers down (to one a minute) in tabs you aren't looking at. */
+function countTime() {
+  const now = Date.now();
+  if (listen && player.playing && !player.loading) listen.heard += Math.min(90, Math.max(0, (now - countedAt) / 1000)); // more than 90 s means the device slept
+  countedAt = now;
+}
+
+// Closing the tab ends the page before a normal save can finish. So the song being heard is also kept in
+// localStorage, which saves at once, and is counted the next time Flipside opens.
+const UNFINISHED = 'flipside-listen';
+const unfinished = () => { try { return JSON.parse(localStorage.getItem(UNFINISHED)); } catch { return null; } };
+function keepListen() {
+  countTime();
+  if (!listen || listen.heard < 30) return;
+  if (listen.kept && unfinished()?.id !== listen.id) listen.taken = true; // another tab has counted it
+  if (listen.taken) return;
+  const { sound, ...song } = listen.song;
+  try {
+    localStorage.setItem(UNFINISHED, JSON.stringify({ id: listen.id, song, heard: listen.heard, dur: position().dur || song.dur, preview: player.preview, at: Date.now() }));
+    listen.kept = true;
+  } catch { /* storage is off or full: this one song may go uncounted */ }
+}
+let ticks = 0;
+setInterval(() => { countTime(); if (++ticks % 5 === 0 && player.playing) keepListen(); }, 1000);
+addEventListener('pagehide', keepListen);
+document.addEventListener('visibilitychange', () => document.hidden && keepListen());
+
+/** Counts the song that was playing when Flipside was last closed. */
+export function countUnfinished() {
+  const last = unfinished();
+  try { localStorage.removeItem(UNFINISHED); } catch { /* storage is off */ }
+  if (last?.song?.title && last.heard >= 30) emit('heard', { ...last, how: 'left' });
+}
+
 /** Reports the song being left. `how` is 'done', 'skip' or 'left'. */
 function leave(how) {
+  countTime();
   const was = listen;
   listen = null;
   if (!was) return;
+  if (was.kept) {
+    if (was.taken || unfinished()?.id !== was.id) return;
+    localStorage.removeItem(UNFINISHED);
+  }
   const { dur } = position();
   emit('heard', { song: was.song, heard: was.heard, dur: dur || was.song.dur, how, preview: player.preview });
   if (how === 'skip' && player.queue.resuggest(reorder)) queueChanged();
@@ -54,6 +93,7 @@ export function queueChanged() {
 }
 
 function setPlaying(playing, loading = false) {
+  countTime();
   player.playing = playing;
   player.loading = loading;
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
@@ -211,7 +251,8 @@ export async function load(song = player.queue.current, source = null) {
     }
     if (mine !== token) return;
     player.loadedId = song.id;
-    listen = { song, heard: 0 };
+    countTime();
+    listen = { id: Math.random().toString(36).slice(2), song, heard: 0 };
     remember(song);
     describe(song);
     keepGoing(song);

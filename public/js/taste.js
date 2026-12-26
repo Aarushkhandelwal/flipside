@@ -1,7 +1,8 @@
 // Learns what someone likes from what they finish, skip, repeat and save, and ranks songs by it.
 // Pure logic: discover.js feeds it and shows the results.
 
-const DAY = 86400e3;
+import { recency } from './stats.js';
+
 export const artistsOf = (s) => (s || '').split(/,|&|;| feat\.? | x /i).map((a) => a.trim().toLowerCase()).filter(Boolean);
 
 /** What one listen says, from -1 (skipped at once) to 1 (heard to the end). */
@@ -22,18 +23,23 @@ export function closeness(a, b) {
   return Math.exp(-far / (2 * 0.2 ** 2));
 }
 
-/** Turns past listens into a picture of someone's taste. Recent ones count most, the last two hours extra. */
+/** Turns past listens into a picture of someone's taste. This week counts most, then the month, then the year. The last two hours count extra. */
 export function profile(events, sounds, now = Date.now()) {
   const artists = new Map(), genres = new Map(), points = [];
   const give = (map, key, w) => key && map.set(key, (map.get(key) || 0) + w);
   for (const e of events) {
     const age = now - e.at;
-    const w = e.w * 0.5 ** (age / (21 * DAY)) * (age < 2 * 3600e3 ? 1.6 : 1);
+    const w = e.w * recency(age) * (age < 2 * 3600e3 ? 1.6 : 1);
+    if (!w) continue;
     artistsOf(e.artist).forEach((a, i) => give(artists, a, i ? w * 0.6 : w));
     give(genres, e.genre || sounds[e.key]?.genre, w);
     if (sounds[e.key]) points.push({ f: sounds[e.key], w });
   }
-  for (const map of [artists, genres]) for (const [k, v] of map) map.set(k, Math.tanh(v / 2.5));
+  // Measured against the strongest one, so a year of listening doesn't make every artist a favourite.
+  for (const map of [artists, genres]) {
+    const scale = Math.max(2.5, ...[...map.values()].map((v) => Math.abs(v) / 1.5));
+    for (const [k, v] of map) map.set(k, Math.tanh(v / scale));
+  }
   return { artists, genres, points };
 }
 
