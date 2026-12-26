@@ -7,6 +7,8 @@ import * as music from './sources.js';
 import * as play from './player.js';
 import { parseLink, parseSongList, songKey } from './parse.js';
 import { rank, searchText } from './match.js';
+import { suggest } from './suggest.js';
+import { findLyrics } from './lyrics.js';
 
 const { player } = play;
 const $ = (id) => document.getElementById(id);
@@ -199,7 +201,7 @@ function home() {
   const recent = state.history.map((x) => x.song);
   fillHome(slot, wall);
   return [
-    h('section', { class: 'hero' }, wall, h('div', { class: 'hero-text' }, library || recent.length
+    h('section', { class: 'hero' }, h('div', { class: 'wall-clip' }, wall), h('div', { class: 'hero-text' }, library || recent.length
       ? [h('h1', {}, 'What do you want to hear?'), searchForm('').form,
         library > 0 && h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: shuffleEverything }, icon('shuffle', 20), 'Shuffle all my songs'),
           h('button', { type: 'button', class: 'button quiet', onclick: newPlaylist }, icon('add', 20), 'New playlist'))]
@@ -277,7 +279,11 @@ function searchForm(q) {
     if (parseLink(text)) return addText(text, e.submitter);
     input.blur();
     go(`search?q=${encodeURIComponent(text)}`);
-  } }, input, h('button', { class: 'button' }, 'Search'));
+  } }, suggest(input, {
+    verb: 'Play',
+    onSong: (song) => { input.blur(); play.playSongs([song]); },
+    onWords: (words) => { input.value = words; form.requestSubmit(); },
+  }).box, h('button', { class: 'button' }, 'Search'));
   return { form, input };
 }
 
@@ -363,21 +369,26 @@ function songFinder(p) {
       ...(music.hasKey() ? [h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Searching…', async () => show(await music.searchYouTube(q), q)) }, 'Search YouTube instead')] : []));
     paintPicks();
   };
+  const helper = suggest(input, {
+    verb: 'Add',
+    onSong: (song) => { input.value = ''; toast(addTo(p.id, [song]) ? `Added ${song.title}.` : `${song.title} is already here.`); },
+    onWords: (words) => { input.value = words; form.requestSubmit(); },
+  });
   const form = h('form', { class: 'inline-form search-form', role: 'search', onsubmit: async (e) => {
     e.preventDefault();
     const q = input.value.trim();
     if (!q) return;
+    helper.close();
     if (parseLink(q)) { input.value = ''; addText(q, e.submitter, p.id); return; }
     const mine = ++run;
     out.replaceChildren(h('p', { class: 'muted' }, 'Searching…'));
-    const words = q.toLowerCase().split(/\s+/);
-    const own = Object.values(state.songs).filter((s) => words.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w))).slice(0, 5);
+    const own = music.searchOwn(q, 5);
     let problem = null;
     const [songs, free] = await Promise.all([music.searchSongs(q), music.searchAudius(q, 6)].map((x) => x.catch((err) => { problem = err; return []; })));
     if (mine !== run) return;
     if (!own.length && !songs.length && !free.length && problem) out.replaceChildren(h('p', { class: 'note' }, problem.message));
     else show([...own, ...songs.slice(0, 12), ...free], q);
-  } }, input, h('button', { class: 'button' }, 'Search'));
+  } }, helper.box, h('button', { class: 'button' }, 'Search'));
   const el = h('section', { class: 'finder' }, h('h2', {}, 'Find songs to add'), form, out,
     h('p', { class: 'muted' }, 'You can also ', h('a', { href: `#add?to=${p.id}` }, 'paste a list or add files from this device'), '.'));
   finder = { id: p.id, el };
@@ -461,6 +472,17 @@ function addPage(params) {
   const box = h('textarea', { rows: '4', id: 'paste', placeholder: 'https://open.spotify.com/playlist/…\nhttps://youtu.be/…\nArijit Singh - Tum Hi Ho', spellcheck: 'false' });
   const target = h('select', { id: 'target' }, state.playlists.map((p) => h('option', { value: p.id }, p.name)));
   target.value = playlist(params.get('to')) ? params.get('to') : 'mine';
+  // Swaps the half-typed line for the picked suggestion.
+  const fillLine = (line) => {
+    const at = box.selectionStart;
+    const before = box.value.slice(0, at), after = box.value.slice(at);
+    const start = before.lastIndexOf('\n') + 1;
+    const rest = after.includes('\n') ? after.slice(after.indexOf('\n')) : '';
+    box.value = `${before.slice(0, start)}${line}${rest}`;
+    box.setSelectionRange(start + line.length, start + line.length);
+    box.focus();
+  };
+  const typed = suggest(box, { verb: 'Use', onWords: fillLine, onSong: (s) => fillLine(`${s.artist.replace(/ [-–—] /g, ' ')} - ${s.title}`) });
   const status = h('p', { class: 'muted', role: 'status' });
   const audio = fileInput('audio/*,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wav', true, (list) => attempt(null, null, async () => {
     status.textContent = `Adding ${plural(list.length, 'file')}…`;
@@ -487,7 +509,7 @@ function addPage(params) {
     h('section', { class: 'panel' },
       h('h2', {}, h('label', { for: 'paste' }, 'Paste links or song names')),
       h('p', { class: 'muted' }, 'A Spotify or YouTube playlist becomes a playlist here and keeps syncing. Single songs go one per line.'),
-      h('form', { onsubmit: (e) => { e.preventDefault(); addText(box.value, e.submitter, target.value); } }, box,
+      h('form', { onsubmit: (e) => { e.preventDefault(); typed.close(); addText(box.value, e.submitter, target.value); } }, typed.box,
         h('div', { class: 'actions' }, h('button', { class: 'button' }, 'Add'), h('label', { class: 'inline-label' }, 'Put single songs in ', target)))),
     h('section', { class: 'panel' },
       h('h2', {}, 'Songs from this device'),
@@ -715,11 +737,83 @@ function paintQueue() {
         h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, song.auto && 'Suggested'].filter(Boolean).join(' · ')))),
       iconButton('close', `Remove ${song.title} from the queue`, () => { q.remove(qid); play.queueChanged(); }, { size: 18 }));
   }));
-  $('queue').replaceChildren(
-    h('div', { class: 'queue-head' }, h('h2', {}, 'Up next'), upcoming.length > 0 && h('button', { type: 'button', class: 'link', onclick: () => { q.clearUpcoming(); play.queueChanged(); } }, 'Clear')),
+  clearButton.hidden = view !== 'queue' || !upcoming.length;
+  const top = $('queue').scrollTop;
+  $('queue').replaceChildren(...[
     upcoming.length ? list : h('p', { class: 'muted' }, state.settings.radio && q.current ? 'The queue is empty.' : 'Songs you add to the queue show up here.'),
-    upcoming.length > 150 && h('p', { class: 'muted' }, `And ${plural(upcoming.length - 150, 'more song')}.`));
+    upcoming.length > 150 && h('p', { class: 'muted' }, `And ${plural(upcoming.length - 150, 'more song')}.`),
+  ].filter(Boolean));
+  $('queue').scrollTop = top;
 }
+
+// ----- the queue and the lyrics share one spot -----
+
+let view = 'queue';
+const clearButton = h('button', { type: 'button', class: 'link', onclick: () => { player.queue.clearUpcoming(); play.queueChanged(); } }, 'Clear');
+const viewButtons = [['queue', 'Up next'], ['lyrics', 'Lyrics']].map(([name, label]) =>
+  h('button', { type: 'button', class: 'side-tab', 'aria-pressed': String(name === view), 'aria-controls': name, dataset: { view: name }, onclick: () => setView(name) }, label));
+$('side-tabs').append(...viewButtons, clearButton);
+
+function setView(name) {
+  view = name;
+  viewButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === name)));
+  $('queue').hidden = name !== 'queue';
+  $('lyrics').hidden = name !== 'lyrics';
+  clearButton.hidden = name !== 'queue' || !player.queue.upcoming.length;
+  paintLyrics();
+}
+
+let sung = { id: null, words: null, timed: null, line: -1 };
+let handsOff = 0; // someone is scrolling the words, so don't pull them back yet
+for (const type of ['wheel', 'touchmove', 'pointerdown']) $('lyrics').addEventListener(type, () => { handsOff = Date.now() + 4000; }, { passive: true });
+
+async function paintLyrics() {
+  const song = player.queue.current;
+  if (view !== 'lyrics' || !song || sung.id === song.id) return;
+  const mine = sung = { id: song.id, words: null, timed: null, line: -1 };
+  const say = (...content) => $('lyrics').replaceChildren(h('p', { class: 'muted', role: 'status' }, content));
+  $('lyrics').scrollTop = 0;
+  say('Looking for the lyrics…');
+  try {
+    const words = await findLyrics(song, song.dur || (player.preview ? 0 : play.position().dur));
+    if (sung !== mine) return;
+    if (!words) say('Lyrics not available for this song.');
+    else if (!words.lines.some(Boolean)) say(words.instrumental ? 'This song has no words. It\'s instrumental.' : 'Lyrics not available for this song.');
+    else { mine.words = words; followLyrics(); }
+  } catch (err) {
+    if (sung !== mine) return;
+    say(err.message, ' ', h('button', { type: 'button', class: 'link', onclick: () => { sung = { id: null }; paintLyrics(); } }, 'Try again'));
+  }
+}
+
+/** Lights up the line being sung. Only possible when this recording is as long as the one the lyrics were timed to. */
+function followLyrics() {
+  const { words } = sung;
+  if (view !== 'lyrics' || !words) return;
+  const { time: at, dur } = play.position();
+  const timed = words.timed.length > 0 && !player.preview && dur > 0 && Math.abs(dur - words.dur) <= 3;
+  const box = $('lyrics');
+  if (timed !== sung.timed) {
+    sung.timed = timed;
+    sung.line = -1;
+    box.replaceChildren(
+      h('ol', { class: timed ? 'words timed' : 'words' }, timed
+        ? words.timed.map((l) => h('li', {}, l.text ? h('button', { type: 'button', onclick: () => { handsOff = 0; play.seek(l.at); } }, l.text) : '♪'))
+        : words.lines.map((l) => h('li', {}, l))),
+      h('p', { class: 'muted' }, 'Lyrics from ', h('a', { href: 'https://lrclib.net', target: '_blank', rel: 'noopener' }, 'LRCLIB'), ', added by listeners.'));
+  }
+  if (!timed) return;
+  const line = words.timed.findLastIndex((l) => l.at <= at + 0.25);
+  if (line === sung.line) return;
+  const items = box.querySelectorAll('.words > li');
+  items[sung.line]?.removeAttribute('aria-current');
+  sung.line = line;
+  const now = items[line];
+  if (!now) return;
+  now.setAttribute('aria-current', 'true');
+  if (Date.now() > handsOff) box.scrollTo({ top: now.offsetTop - box.clientHeight / 2 + now.offsetHeight / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+setInterval(() => document.hidden || followLyrics(), 250);
 
 function startDrag(e) {
   const grip = e.currentTarget, item = grip.closest('li'), list = item.parentElement;
@@ -759,8 +853,8 @@ function closePlayer() { document.body.classList.remove('player-open'); }
 $('collapse').addEventListener('click', () => (history.state?.player ? history.back() : closePlayer()));
 addEventListener('popstate', closePlayer);
 
-on('song', () => { paintNow(); paintState(); });
-on('queue', () => { paintQueue(); paintNow(); });
+on('song', () => { paintNow(); paintState(); paintLyrics(); });
+on('queue', () => { paintQueue(); paintNow(); paintLyrics(); });
 on('player', paintState);
 
 document.addEventListener('keydown', (e) => {

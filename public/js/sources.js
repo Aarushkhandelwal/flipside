@@ -49,6 +49,30 @@ export async function searchSongs(q, extra = {}) {
     .filter((s) => s.title && !seen.has(songKey(s)) && seen.add(songKey(s)));
 }
 
+// ---- suggestions while typing ----
+/** Songs already in your playlists or history that contain every word. */
+export function searchOwn(q, limit) {
+  const wanted = q.toLowerCase().split(/\s+/);
+  const all = [...Object.values(state.songs), ...state.history.map((x) => x.song)];
+  const seen = new Set();
+  return all.filter((s) => wanted.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w)) && !seen.has(s.id) && seen.add(s.id)).slice(0, limit);
+}
+
+/** Remembers answers, because people type, delete and type again. */
+const remembered = (work) => {
+  const kept = new Map();
+  return (q) => {
+    const id = `${state.settings.country} ${q.toLowerCase()}`;
+    if (!kept.has(id)) {
+      if (kept.size > 200) kept.clear();
+      kept.set(id, work(q).catch((err) => { kept.delete(id); throw err; }));
+    }
+    return kept.get(id);
+  };
+};
+export const completions = remembered((q) => helper('suggest', { q, country: state.settings.country }));
+export const quickSongs = remembered((q) => searchSongs(q, { limit: 8 }));
+
 async function audius(path, params = {}) {
   const body = await readJson(`${AUDIUS}/${path}?${new URLSearchParams({ ...params, app_name: APP })}`);
   return (body.data || []).filter((t) => t.is_streamable !== false && t.access?.stream !== false && !t.is_delete).map(fromAudius);

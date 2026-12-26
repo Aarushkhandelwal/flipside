@@ -51,6 +51,8 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 | **Your own songs** | Add MP3, M4A, FLAC and other files. They stay in your browser. |
 | **Remixes and remakes** | Search Audius (free, full songs) and YouTube, or choose a different version from a Spotify song's menu. |
 | **Queue** | Play next, add to queue, drag to reorder. |
+| **Search as you type** | Suggestions show up after two letters. Pick one with a tap or the arrow keys. |
+| **Lyrics** | Press **Lyrics** next to **Up next**. The current line lights up when the timing fits the recording. If nobody has added the words, it says they're not available. |
 | **Shuffle and repeat** | Turning shuffle off restores the original order. |
 | **Suggestions** | Based on the artists you play. Similar songs can carry on when the queue ends. |
 
@@ -69,6 +71,6 @@ This is a personal project. Before opening it to the public, check the terms of 
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/suggest.js` shows suggestions while typing; `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
 - `api/`: three small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
 - `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

@@ -16,7 +16,7 @@ const TYPES = {
 const config = JSON.parse(await readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
 const HEADERS = Object.fromEntries(config.headers[0].headers.map((h) => [h.key, h.value]));
 const API = {};
-for (const name of ['spotify', 'related', 'chart']) API[`/api/${name}`] = (await import(`../api/${name}.js`)).GET;
+for (const name of ['spotify', 'related', 'chart', 'suggest']) API[`/api/${name}`] = (await import(`../api/${name}.js`)).GET;
 
 const server = http.createServer(async (req, res) => {
   const send = (status, headers, body) => { res.writeHead(status, { ...HEADERS, ...headers }); res.end(req.method === 'HEAD' ? undefined : body); };
