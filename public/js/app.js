@@ -5,7 +5,7 @@ import {
 } from './store.js';
 import * as music from './sources.js';
 import * as play from './player.js';
-import { parseLink, parseSongList } from './parse.js';
+import { parseLink, parseSongList, songKey } from './parse.js';
 import { rank, searchText } from './match.js';
 
 const { player } = play;
@@ -93,9 +93,9 @@ function songMenu(song, playlistId) {
     return [
       song.artist && h('p', { class: 'muted' }, song.artist),
       h('div', { class: 'menu' },
+        item('Add to playlist…', () => pickPlaylist(song)),
         item('Play next', then(() => queueSongs([song], true))),
         item('Add to queue', then(() => queueSongs([song], false))),
-        item('Add to playlist…', () => pickPlaylist(song)),
         item('Play similar songs', then(() => playSimilar(song))),
         song.src === 'match' && item('Choose another version…', () => chooseVersion(song)),
         song.src === 'match' && item('Find remixes…', then(() => go(`search?q=${encodeURIComponent(`${song.title} remix`)}`))),
@@ -201,10 +201,11 @@ function home() {
   return [
     h('section', { class: 'hero' }, wall, h('div', { class: 'hero-text' }, library || recent.length
       ? [h('h1', {}, 'What do you want to hear?'), searchForm('').form,
-        library > 0 && h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: shuffleEverything }, icon('shuffle', 20), 'Shuffle all my songs'))]
+        library > 0 && h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: shuffleEverything }, icon('shuffle', 20), 'Shuffle all my songs'),
+          h('button', { type: 'button', class: 'button quiet', onclick: newPlaylist }, icon('add', 20), 'New playlist'))]
       : [h('h1', {}, 'Bring your music over'),
         h('p', {}, 'Paste a Spotify or YouTube playlist, add songs from your device, or search for something to play right now.'),
-        h('div', { class: 'actions' }, h('a', { class: 'button', href: '#add' }, 'Add music'), h('a', { class: 'button quiet', href: '#search' }, 'Search'))])),
+        h('div', { class: 'actions' }, h('a', { class: 'button', href: '#add' }, 'Add music'), h('button', { type: 'button', class: 'button quiet', onclick: newPlaylist }, icon('add', 20), 'New playlist'))])),
     recent.length > 1 ? shelf('Played lately', '', recent.slice(0, 16)) : null,
     slot,
   ];
@@ -319,19 +320,78 @@ function library() {
   };
   return page('Library',
     h('div', { class: 'actions' },
-      h('a', { class: 'button', href: '#add' }, 'Add music'),
-      h('button', { type: 'button', class: 'button quiet', onclick: newPlaylist }, 'New playlist')),
+      h('button', { type: 'button', class: 'button', onclick: newPlaylist }, icon('add', 20), 'New playlist'),
+      h('a', { class: 'button quiet', href: '#add' }, 'Add music')),
     h('ul', { class: 'tiles' }, state.playlists.map(tile)));
 }
 
 function nameSheet(title, value, action, done) {
   sheet(title, (close) => {
-    const input = h('input', { type: 'text', value, maxlength: '80', required: true, 'aria-label': 'Playlist name' });
+    const input = h('input', { type: 'text', value, maxlength: '80', required: true, placeholder: 'Playlist name', 'aria-label': 'Playlist name' });
     setTimeout(() => input.select());
     return h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) { close(); done(input.value.trim()); } } }, input, h('button', { class: 'button' }, action));
   });
 }
-const newPlaylist = () => nameSheet('New playlist', '', 'Create', (name) => go(`playlist/${createPlaylist(name).id}`));
+const newPlaylist = () => nameSheet('New playlist', '', 'Create', startPlaylist);
+function startPlaylist(name) {
+  location.hash = `playlist/${createPlaylist(name).id}`;
+  setTimeout(() => finder?.el.querySelector('input').focus(), 100);
+}
+
+// The search box inside a playlist. It is kept while songs are added, so the results stay put.
+let finder = null;
+function songFinder(p) {
+  if (finder?.id === p.id) return finder.el;
+  const input = h('input', { type: 'search', placeholder: 'Song, artist or link', 'aria-label': `Find songs to add to ${p.name}`, enterkeyhint: 'search' });
+  const out = h('div', { class: 'finder-results' });
+  let run = 0;
+  const pick = (song) => {
+    const button = h('button', { type: 'button', class: 'button add', dataset: { pick: song.id }, onclick: () => addTo(p.id, [song]) });
+    const el = h('li', { class: 'row', dataset: { id: song.id } },
+      h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs([song]) }, art(song),
+        h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, KIND[song.src]].filter(Boolean).join(' · ')))),
+      song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null, button);
+    return el;
+  };
+  const show = (songs, q) => {
+    const seen = new Set();
+    const list = songs.filter((s) => !seen.has(songKey(s)) && seen.add(songKey(s)));
+    out.replaceChildren(
+      h('div', { class: 'finder-head' }, h('p', { class: 'muted' }, list.length ? 'Press Add to put a song in this playlist.' : 'Nothing found. Check the spelling or try the artist\'s name.'),
+        h('button', { type: 'button', class: 'link', onclick: () => { run++; input.value = ''; out.replaceChildren(); } }, 'Done')),
+      h('ul', { class: 'rows' }, list.map(pick)),
+      ...(music.hasKey() ? [h('button', { type: 'button', class: 'button quiet', onclick: (e) => attempt(e.currentTarget, 'Searching…', async () => show(await music.searchYouTube(q), q)) }, 'Search YouTube instead')] : []));
+    paintPicks();
+  };
+  const form = h('form', { class: 'inline-form search-form', role: 'search', onsubmit: async (e) => {
+    e.preventDefault();
+    const q = input.value.trim();
+    if (!q) return;
+    if (parseLink(q)) { input.value = ''; addText(q, e.submitter, p.id); return; }
+    const mine = ++run;
+    out.replaceChildren(h('p', { class: 'muted' }, 'Searching…'));
+    const words = q.toLowerCase().split(/\s+/);
+    const own = Object.values(state.songs).filter((s) => words.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w))).slice(0, 5);
+    let problem = null;
+    const [songs, free] = await Promise.all([music.searchSongs(q), music.searchAudius(q, 6)].map((x) => x.catch((err) => { problem = err; return []; })));
+    if (mine !== run) return;
+    if (!own.length && !songs.length && !free.length && problem) out.replaceChildren(h('p', { class: 'note' }, problem.message));
+    else show([...own, ...songs.slice(0, 12), ...free], q);
+  } }, input, h('button', { class: 'button' }, 'Search'));
+  const el = h('section', { class: 'finder' }, h('h2', {}, 'Find songs to add'), form, out,
+    h('p', { class: 'muted' }, 'You can also ', h('a', { href: `#add?to=${p.id}` }, 'paste a list or add files from this device'), '.'));
+  finder = { id: p.id, el };
+  return el;
+}
+function paintPicks() {
+  const p = finder && playlist(finder.id);
+  if (!p) return;
+  finder.el.querySelectorAll('[data-pick]').forEach((b) => {
+    const there = p.songIds.includes(b.dataset.pick);
+    b.textContent = there ? 'Added' : 'Add';
+    b.disabled = there;
+  });
+}
 
 function playlistPage(id) {
   const p = playlist(id);
@@ -357,14 +417,14 @@ function playlistPage(id) {
             const n = await music.syncPlaylist(p);
             toast(n ? `Added ${plural(n, 'new song')} from ${linked}.` : `Nothing new on ${linked}.`);
           }) }, icon('sync', 18), 'Sync now'),
-          h('a', { class: 'button quiet', href: `#add?to=${p.id}` }, 'Add songs'),
           p.id !== 'mine' && iconButton('more', 'Playlist options', () => playlistMenu(p))))),
     linked && h('p', { class: 'sync-line' }, `New songs you add on ${linked} show up here while Flipside is open. Last checked ${ago(p.syncedAt)}.`),
     p.source?.service === 'spotify' && p.total > p.shown && h('div', { class: 'note' },
       h('p', {}, `This playlist has ${p.total} songs, but Spotify only shows other sites the first ${p.shown}. Songs past number ${p.shown} can't sync by themselves.`),
       h('p', {}, 'For the rest, download the playlist as a CSV from ', h('a', { href: 'https://exportify.net', target: '_blank', rel: 'noopener' }, 'Exportify'), ' and add the file here. For new finds, keep a small Spotify playlist and link that one.'),
       csv.label('Add the CSV file')),
-    songs.length ? rows(songs, p.id) : h('p', { class: 'muted' }, 'No songs yet. ', h('a', { href: `#add?to=${p.id}` }, 'Add some'), ' or use the heart on any song.'),
+    songFinder(p),
+    songs.length > 0 && h('section', { class: 'in-playlist' }, h('h2', {}, 'In this playlist'), rows(songs, p.id)),
   ];
 }
 
@@ -418,7 +478,12 @@ function addPage(params) {
     toast(`Added ${plural(added, 'song')}.`);
     go(`playlist/${p.id}`);
   }));
+  const fresh = h('input', { type: 'text', id: 'new-name', maxlength: '80', placeholder: 'Playlist name' });
   return page('Add music',
+    h('section', { class: 'panel' },
+      h('h2', {}, h('label', { for: 'new-name' }, 'Make a new playlist')),
+      h('p', { class: 'muted' }, 'Name it, then search for songs and add them one by one.'),
+      h('form', { class: 'inline-form', onsubmit: (e) => { e.preventDefault(); if (fresh.value.trim()) startPlaylist(fresh.value.trim()); else fresh.focus(); } }, fresh, h('button', { class: 'button' }, 'Create'))),
     h('section', { class: 'panel' },
       h('h2', {}, h('label', { for: 'paste' }, 'Paste links or song names')),
       h('p', { class: 'muted' }, 'A Spotify or YouTube playlist becomes a playlist here and keeps syncing. Single songs go one per line.'),
@@ -543,15 +608,21 @@ function paintNav() {
   const { name, id } = route();
   $('tabs').replaceChildren(...TABS.map(([path, label, glyph]) =>
     h('a', { href: `#${path}`, 'aria-current': (name === path || (path === 'library' && name === 'playlist')) && 'page' }, icon(glyph), h('span', {}, label))));
-  $('side-lists').replaceChildren(h('h2', {}, 'Playlists'),
+  $('side-lists').replaceChildren(h('div', { class: 'side-head' }, h('h2', {}, 'Playlists'), iconButton('add', 'New playlist', newPlaylist, { size: 20 })),
     ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, 'aria-current': id === p.id && 'page' }, art({ art: coverOf(p), name: p.name }), h('span', {}, p.name))));
 }
 
-addEventListener('hashchange', () => { closePlayer(); $('sheet').close(); render(); scrollTo(0, 0); });
+addEventListener('hashchange', () => { if (route().id !== finder?.id) finder = null; closePlayer(); $('sheet').close(); render(); scrollTo(0, 0); });
 
 on('library', () => {
   const { name } = route();
-  if (name === 'library' || name === 'playlist') render(); else paintNav();
+  if (name === 'library' || name === 'playlist') {
+    const focused = finder?.el.contains(document.activeElement) ? document.activeElement : null;
+    render();
+    paintPicks();
+    if (focused?.disabled) focused.closest('li')?.nextElementSibling?.querySelector('.add')?.focus({ preventScroll: true });
+    else focused?.focus({ preventScroll: true });
+  } else paintNav();
   document.querySelectorAll('.heart').forEach(paintHeart);
 });
 on('toast', (message) => toast(message));

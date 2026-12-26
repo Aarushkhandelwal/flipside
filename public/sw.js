@@ -1,5 +1,5 @@
 // Keeps the app itself available offline. Music and searches always go to the network.
-const CACHE = 'flipside-3';
+const CACHE = 'flipside-4';
 const SHELL = ['/', '/style.css', '/manifest.webmanifest', '/icons/icon.svg',
   ...['app', 'dom', 'store', 'sources', 'player', 'youtube', 'embed', 'queue', 'parse', 'match'].map((n) => `/js/${n}.js`)];
 

@@ -45,6 +45,7 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 
 | | |
 |---|---|
+| **Your own playlists** | Press **New playlist**, name it, then search inside it and press **Add** on each song. |
 | **Spotify playlists** | Paste a public playlist's link. New songs are added while Flipside is open (checked on opening and every 5 minutes). |
 | **YouTube playlists** | Same, with a link to a public or unlisted playlist. No key needed for the first 200 songs. |
 | **Your own songs** | Add MP3, M4A, FLAC and other files. They stay in your browser. |
