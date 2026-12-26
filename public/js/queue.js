@@ -1,5 +1,7 @@
 // The play queue. Each entry keeps `order`, its place in the unshuffled list,
 // so turning shuffle off puts everything back where it was.
+// Songs someone queued by hand are marked `mine`. They always come right after the current song,
+// ahead of the rest of the playlist, and stay when something else is played.
 
 let counter = 0;
 const entry = (song, order) => ({ qid: `${Date.now().toString(36)}-${counter++}`, song, order });
@@ -19,8 +21,20 @@ export class Queue {
   get current() { return this.items[this.pos]?.song || null; }
   get upcoming() { return this.items.slice(this.pos + 1); }
 
-  /** Replace the queue. With shuffle on and no chosen song, start anywhere. */
+  /** The hand-picked songs waiting next. */
+  get mine() {
+    const end = this.upcoming.findIndex((i) => !i.mine);
+    return end < 0 ? this.upcoming : this.upcoming.slice(0, end);
+  }
+
+  /** Play a new list. Hand-picked songs still waiting stay next. With shuffle on and no chosen song, start anywhere. */
   start(songs, index = null, random = Math.random) {
+    const mine = this.mine;
+    this.#replace(songs, index, random);
+    this.items.splice(this.pos + 1, 0, ...mine.filter((i) => i.song.id !== this.current?.id));
+  }
+
+  #replace(songs, index, random) {
     this.items = songs.map((song, i) => entry(song, i));
     this.pos = this.items.length ? 0 : -1;
     if (!this.items.length) return;
@@ -37,17 +51,37 @@ export class Queue {
     if (on === this.shuffle) return;
     this.shuffle = on;
     if (this.pos < 0) return;
-    const current = this.items[this.pos];
+    const current = this.items[this.pos], mine = this.mine;
+    this.items.splice(this.pos + 1, mine.length);
     if (on) {
       this.items = [...this.items.slice(0, this.pos + 1), ...shuffled(this.items.slice(this.pos + 1), random)];
     } else {
       this.items.sort((a, b) => a.order - b.order);
       this.pos = this.items.indexOf(current);
     }
+    this.items.splice(this.pos + 1, 0, ...mine);
   }
 
-  playNext(songs) { this.#insert(this.pos + 1, songs); }
-  add(songs) { this.#insert(this.items.length, songs); }
+  playNext(songs) { this.place(songs, 0); }
+  /** After the other hand-picked songs, before the rest of the playlist. */
+  add(songs) { this.place(songs, this.mine.length); }
+  /** At the very end, for suggestions. */
+  append(songs) { this.#insert(this.items.length, songs); }
+  /** At a chosen place among the upcoming songs. */
+  place(songs, toUpcoming) {
+    const starting = this.pos < 0;
+    const at = this.pos + 1 + Math.max(0, Math.min(this.upcoming.length, toUpcoming));
+    this.#insert(at, songs);
+    this.items.slice(at, at + songs.length).forEach((item) => { if (item !== this.items[this.pos]) this.#pick(item); });
+    if (starting && this.pos >= 0) this.items[this.pos].mine = false;
+  }
+
+  /** A song placed by hand counts as hand-picked if only hand-picked songs come before it. */
+  #pick(item) {
+    const { auto, ...song } = item.song;
+    item.song = song;
+    item.mine = this.items.slice(this.pos + 1, this.items.indexOf(item)).every((i) => i.mine);
+  }
 
   #insert(at, songs) {
     const before = this.items[at - 1]?.order ?? -1;
@@ -72,6 +106,7 @@ export class Queue {
     const [item] = this.items.splice(from, 1);
     const to = Math.max(this.pos + 1, Math.min(this.items.length, this.pos + 1 + toUpcoming));
     this.items.splice(to, 0, item);
+    this.#pick(item);
     if (!this.shuffle) this.items.forEach((it, i) => { it.order = i; });
   }
 
@@ -92,7 +127,14 @@ export class Queue {
 
   jump(qid) {
     const i = this.items.findIndex((item) => item.qid === qid);
-    if (i >= 0) this.pos = i;
+    if (i < 0) return this.current;
+    // Hand-picked songs that would be skipped over wait until after this one.
+    const [skipped, passed] = [true, false].map((m) => this.items.slice(this.pos + 1, i).filter((x) => Boolean(x.mine) === m));
+    const item = this.items[i];
+    this.items.splice(this.pos + 1, i - this.pos, ...passed, item, ...skipped);
+    this.pos += passed.length + 1;
+    item.mine = false;
+    if (!this.shuffle) this.items.forEach((it, n) => { it.order = n; });
     return this.current;
   }
 
@@ -102,6 +144,7 @@ export class Queue {
     if (this.pos + 1 < this.items.length) this.pos++;
     else if (this.repeat !== 'off' && this.items.length) this.pos = 0;
     else return null;
+    this.items[this.pos].mine = false;
     return this.current;
   }
 

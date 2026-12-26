@@ -35,8 +35,48 @@ test('play next goes straight after the current song and survives un-shuffling',
   q.setShuffle(true);
   q.setShuffle(false);
   assert.deepEqual(ids(q), ['s0', 's1', 'x', 'y', 's2', 's3']);
+});
+
+test('songs added to the queue play next in the order they were added, not after the whole playlist', () => {
+  const q = new Queue();
+  q.start(songs(50), 0);
+  q.add([{ id: 'x' }]); q.add([{ id: 'y' }]);
+  q.append([{ id: 'suggested', auto: true }]);
   q.add([{ id: 'z' }]);
-  assert.equal(ids(q).at(-1), 'z');
+  assert.deepEqual(ids(q).slice(0, 5), ['s0', 'x', 'y', 'z', 's1']);
+  assert.equal(ids(q).at(-1), 'suggested');
+  assert.equal(q.next().id, 'x');
+  assert.deepEqual(q.mine.map((i) => i.song.id), ['y', 'z']);
+});
+
+test('playing something else, shuffling or saving keeps the queued songs next', () => {
+  let q = new Queue();
+  q.start(songs(20), 0);
+  q.add([{ id: 'x' }, { id: 'y' }]);
+  q.start(songs(9), 4);
+  assert.deepEqual(ids(q).slice(4, 8), ['s4', 'x', 'y', 's5']);
+  q.setShuffle(true);
+  assert.deepEqual(q.upcoming.slice(0, 2).map((i) => i.song.id), ['x', 'y']);
+  q = new Queue(JSON.parse(JSON.stringify(q)));
+  q.setShuffle(false);
+  assert.deepEqual(ids(q), ['s0', 's1', 's2', 's3', 's4', 'x', 'y', 's5', 's6', 's7', 's8']);
+  q.start([{ id: 'x' }]);
+  assert.deepEqual(ids(q), ['x', 'y'], 'playing a queued song does not leave it queued as well');
+});
+
+test('jumping ahead keeps queued songs, and placing songs by hand puts them exactly there', () => {
+  const q = new Queue();
+  q.start(songs(6), 0);
+  q.add([{ id: 'x' }, { id: 'y' }]);
+  q.jump(q.items.find((i) => i.song.id === 's3').qid);
+  assert.deepEqual(ids(q), ['s0', 's1', 's2', 's3', 'x', 'y', 's4', 's5']);
+  q.place([{ id: 'mid', auto: true }], 3);
+  assert.deepEqual(q.upcoming.map((i) => i.song.id), ['x', 'y', 's4', 'mid', 's5']);
+  assert.equal(q.mine.length, 2);
+  q.move(q.items.find((i) => i.song.id === 's5').qid, 1);
+  assert.deepEqual(q.mine.map((i) => i.song.id), ['x', 's5', 'y']);
+  q.move(q.items.find((i) => i.song.id === 'x').qid, 4);
+  assert.deepEqual(q.upcoming.map((i) => [i.song.id, Boolean(i.mine)]), [['s5', true], ['y', true], ['s4', false], ['mid', false], ['x', false]]);
 });
 
 test('repeat modes, moving and removing', () => {

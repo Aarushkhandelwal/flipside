@@ -17,6 +17,7 @@ export const player = {
   playing: false,
   loading: false,
   loadedId: null, // song currently loaded in an engine
+  finished: false, // the last song in the queue has ended
 };
 
 let token = 0;
@@ -212,6 +213,7 @@ function failed(song, message) {
 export async function load(song = player.queue.current, source = null) {
   if (!song) return;
   const mine = ++token;
+  player.finished = false;
   leave('left');
   stopEngines();
   player.engine = null;
@@ -287,14 +289,14 @@ async function keepGoing(song) {
   if (player.queue !== q || q.upcoming.length > 1) return;
   const have = new Set(q.items.map((i) => i.song.id));
   const fresh = more.filter((s) => !have.has(s.id));
-  if (fresh.length) { q.add(fresh.map((s) => ({ ...s, auto: true }))); queueChanged(); }
+  if (fresh.length) { q.append(fresh.map((s) => ({ ...s, auto: true }))); queueChanged(); }
 }
 
 function ended() {
   leave('done');
   setPlaying(false);
   const song = player.queue.next(true);
-  if (!song) return;
+  if (!song) { player.finished = true; return; }
   queueChanged();
   if (sleep.afterSong) { setSleep(0); emit('song', song); emit('toast', 'Sleep timer: stopped after that song.'); return; }
   load(song);

@@ -1,7 +1,7 @@
 import { h, icon, iconButton, art, glow, time, sheet, toast, attempt } from './dom.js';
 import {
   state, kv, load as loadStore, on, playlist, songsOf, isMine, addTo, removeFrom, createPlaylist, updatePlaylist, deletePlaylist,
-  setMatch, setSetting, saved, backup, restore,
+  setMatch, setSetting, saved, placeIn, backup, restore,
 } from './store.js';
 import * as music from './sources.js';
 import * as play from './player.js';
@@ -10,6 +10,7 @@ import { rank, searchText } from './match.js';
 import { suggest } from './suggest.js';
 import { findLyrics } from './lyrics.js';
 import * as discover from './discover.js';
+import { draggable, dragging as holdingSong, setupDrag } from './drag.js';
 import * as auto from './lists.js';
 import { VIBES, traits, artistsOf } from './taste.js';
 import { PERIODS } from './stats.js';
@@ -22,6 +23,10 @@ const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
 const SERVICE = { spotify: 'Spotify', youtube: 'YouTube' };
 
 // ================= songs in lists =================
+
+/** Lets a song be dragged from wherever it's shown. */
+const liftable = (el, song, more) => draggable(el, { songs: [song], title: song.title, art: song.art, ...more });
+const clean = ({ sound, surprise, auto: suggested, ...song }) => song;
 
 const KIND = { youtube: 'YouTube', audius: 'Audius', file: 'Your file' };
 
@@ -36,7 +41,7 @@ function row(song, { songs, index, playlistId } = {}) {
     heart(song),
     iconButton('more', `More for ${song.title}`, () => songMenu(song, playlistId), { size: 20 }));
   if (player.queue.current?.id === song.id) el.classList.add('current');
-  return el;
+  return liftable(el, song, { playlistId });
 }
 
 const rows = (songs, playlistId) => h('ul', { class: 'rows' }, songs.map((song, index) => row(song, { songs, index, playlistId })));
@@ -70,12 +75,12 @@ function confirmFileDelete(song, playlistId) {
 }
 
 function card(song, songs, index) {
-  return h('li', { class: 'card', dataset: { id: song.id } },
+  return liftable(h('li', { class: 'card', dataset: { id: song.id } },
     h('button', { type: 'button', class: 'card-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, index) },
       h('span', { class: 'card-art' }, art(song), h('span', { class: 'card-play' }, icon('play', 24))),
       h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist),
       song.sound && h('span', { class: 'card-why' }, [song.surprise && 'New for you', ...traits(song.sound), `${song.sound.bpm}\u00a0BPM`].filter(Boolean).slice(0, 3).join(' · '))),
-    iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 }));
+    iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 })), song);
 }
 
 function scroller(title, note, list) {
@@ -88,11 +93,11 @@ function scroller(title, note, list) {
 const shelf = (title, note, songs) => scroller(title, note, h('ul', { class: 'cards' }, songs.map((s, i) => card(s, songs, i))));
 
 const chartList = (title, note, songs) => scroller(title, note, h('ol', { class: 'chart' }, songs.map((song, i) =>
-  h('li', { class: 'chart-row', dataset: { id: song.id } },
+  liftable(h('li', { class: 'chart-row', dataset: { id: song.id } },
     h('button', { type: 'button', class: 'row-main', 'aria-label': `Number ${i + 1}: play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, i) },
       h('span', { class: 'rank' }, String(i + 1)), art(song),
       h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
-    iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 })))));
+    iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 })), song))));
 
 function songMenu(song, playlistId) {
   const item = (label, run) => h('button', { type: 'button', class: 'menu-item', onclick: run }, label);
@@ -110,6 +115,10 @@ function songMenu(song, playlistId) {
         player.queue.current?.id === song.id && item('Sleep timer…', () => sleepSheet()),
         song.src === 'match' && item('Choose another version…', () => chooseVersion(song)),
         song.src === 'match' && item('Find remixes…', then(() => go(`search?q=${encodeURIComponent(`${song.title} remix`)}`))),
+        ...(playlistId && ownOrder(playlist(playlistId)) ? [['Move up', -1], ['Move down', 2]] : []).map(([label, by]) => {
+          const at = playlist(playlistId).songIds.indexOf(song.id), last = playlist(playlistId).songIds.length - 1;
+          return (by < 0 ? at > 0 : at >= 0 && at < last) && item(label, then(() => placeIn(playlistId, [song], at + by)));
+        }),
         playlistId && item('Remove from this playlist', then(() => {
           const p = playlist(playlistId);
           const lastCopy = song.src === 'file' && !state.playlists.some((x) => x !== p && x.songIds.includes(song.id));
@@ -137,10 +146,16 @@ function sleepSheet() {
 
 function queueSongs(songs, next) {
   const empty = !player.queue.current;
+  const ended = player.finished;
+  songs = songs.map(clean);
   if (next) player.queue.playNext(songs); else player.queue.add(songs);
   play.queueChanged();
   if (empty) play.load();
-  else toast(next ? 'Plays next.' : 'Added to the queue.');
+  else if (ended) play.next(); // the music had run out, so go on with this
+  else {
+    const before = player.queue.mine.length - songs.length;
+    toast(next || !before ? (songs.length > 1 ? `${plural(songs.length, 'song')} play next.` : 'Plays next.') : `Added to your queue, after ${plural(before, 'song')}.`);
+  }
 }
 
 async function playSimilar(song) {
@@ -304,7 +319,7 @@ function mixArt(list, className = 'mixart') {
     list.art && h('img', { src: list.art, alt: '', loading: 'lazy', decoding: 'async', onerror: (e) => e.target.remove() }),
     h('div', { class: 'mixart-text' }, h('b', {}, list.big), h('span', {}, list.small)));
 }
-const listTile = (list) => h('a', { class: 'tile', href: `#mix/${list.id}` }, mixArt(list), h('span', { class: 'row-title' }, list.name), h('span', { class: 'row-sub' }, list.note));
+const listTile = (list) => draggable(h('a', { class: 'tile', href: `#mix/${list.id}` }, mixArt(list), h('span', { class: 'row-title' }, list.name), h('span', { class: 'row-sub' }, list.note)), { songs: list.songs, title: list.name, art: list.art, listId: list.id });
 const listShelf = (title, note, lists) => scroller(title, note, h('ul', { class: 'cards wide' }, lists.map((l) => h('li', { class: 'card' }, listTile(l)))));
 
 /** Someone new has nothing to learn from yet, so ask who they like. */
@@ -390,10 +405,10 @@ function mixPage(id) {
           h('button', { type: 'button', class: 'button quiet', onclick: save }, 'Save a copy')))),
     holiday && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !state.settings.holiday, onchange: (e) => { setSetting('holiday', !e.target.checked); render(); } }), 'Hide Christmas songs from charts'),
     list.ranked
-      ? h('ol', { class: 'rows' }, songs.map((song, i) => h('li', { class: song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: song.id } },
+      ? h('ol', { class: 'rows' }, songs.map((song, i) => liftable(h('li', { class: song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: song.id } },
         h('button', { type: 'button', class: 'row-main', 'aria-label': `Number ${i + 1}: play ${song.title} by ${song.artist}`, onclick: () => play.playSongs(songs, i) },
           h('span', { class: 'rank' }, String(i + 1)), art(song), h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
-        move(song), song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null, heart(song), iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 }))))
+        move(song), song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null, heart(song), iconButton('more', `More for ${song.title}`, () => songMenu(song), { size: 20 })), song)))
       : rows(songs),
   ];
 }
@@ -540,10 +555,10 @@ const coverOf = (p) => p.art || songsOf(p).find((s) => s.art)?.art || '';
 function library() {
   const tile = (p) => {
     const songs = songsOf(p);
-    return h('li', {}, h('a', { class: 'tile', href: `#playlist/${p.id}` },
+    return h('li', {}, draggable(h('a', { class: 'tile', href: `#playlist/${p.id}`, dataset: { drop: 'list', list: p.id } },
       art({ art: coverOf(p), name: p.name }),
       h('span', { class: 'row-title' }, p.name),
-      h('span', { class: 'row-sub' }, [plural(songs.length, 'song'), p.source && `syncs with ${SERVICE[p.source.service]}`].filter(Boolean).join(' · '))));
+      h('span', { class: 'row-sub' }, [plural(songs.length, 'song'), p.source && `syncs with ${SERVICE[p.source.service]}`].filter(Boolean).join(' · '))), { songs, title: p.name, art: coverOf(p), listId: p.id }));
   };
   const others = auto.allLists().filter((l) => !state.settings.pins.includes(l.id));
   return page('Library',
@@ -580,7 +595,7 @@ function songFinder(p) {
       h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title} by ${song.artist}`, onclick: () => play.playSongs([song]) }, art(song),
         h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, KIND[song.src]].filter(Boolean).join(' · ')))),
       song.dur ? h('span', { class: 'row-dur' }, time(song.dur)) : null, button);
-    return el;
+    return liftable(el, song);
   };
   const show = (songs, q) => {
     const seen = new Set();
@@ -673,6 +688,8 @@ const SORTS = {
   title: ['Title', (a, b) => a.title.localeCompare(b.title)], artist: ['Artist', (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title)],
   short: ['Shortest first', (a, b) => (a.dur || 1e9) - (b.dur || 1e9)],
 };
+/** Whether a playlist is showing its own order, so that moving a song by hand makes sense. */
+const ownOrder = (p) => !p.sort || p.sort === 'added';
 function sorted(p) {
   const songs = songsOf(p), by = SORTS[p.sort]?.[1];
   return p.sort === 'newest' ? songs.reverse() : by ? songs.sort(by) : songs;
@@ -681,8 +698,12 @@ let filter = { id: null, text: '' };
 /** The songs in a playlist, with a filter and sorting once there are enough to need them. */
 function listTools(p, songs) {
   if (filter.id !== p.id) filter = { id: p.id, text: '' };
-  const box = h('div', {});
+  const box = h('div', { dataset: { list: p.id } });
   const paint = () => {
+    // Songs can be dropped at an exact spot only while the list shows its own order.
+    const exact = !filter.text.trim() && ownOrder(p);
+    box.dataset.drop = exact ? 'place' : 'list';
+    if (exact) box.dataset.rows = '.row'; else delete box.dataset.rows;
     const words = filter.text.toLowerCase().split(/\s+/).filter(Boolean);
     const found = songs.filter((s) => words.every((w) => `${s.title} ${s.artist}`.toLowerCase().includes(w)));
     box.replaceChildren(found.length ? rows(found, p.id) : h('p', { class: 'muted' }, 'No song here matches that.'));
@@ -843,12 +864,12 @@ function paintStats() {
         h('button', { type: 'button', class: 'button', onclick: () => play.playSongs(list, player.queue.shuffle ? null : 0) }, icon('play', 18), 'Play these'),
         h('button', { type: 'button', class: 'button quiet', onclick: save }, 'Save as playlist'))),
     h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Top songs')),
-      h('ol', { class: 'rows' }, top.map((r, i) => h('li', { class: r.song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: r.song.id } },
+      h('ol', { class: 'rows' }, top.map((r, i) => liftable(h('li', { class: r.song.id === player.queue.current?.id ? 'chart-row current' : 'chart-row', dataset: { id: r.song.id } },
         h('button', { type: 'button', class: 'row-main', 'aria-label': `Number ${i + 1}: play ${r.song.title} by ${r.song.artist}. ${plural(r.plays, 'play')}.`, onclick: () => play.playSongs(list, i) },
           h('span', { class: 'rank' }, String(i + 1)), art(r.song),
           h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, r.song.title), h('span', { class: 'row-sub' }, r.song.artist))),
         h('span', { class: 'row-dur' }, plural(r.plays, 'play')),
-        iconButton('more', `More for ${r.song.title}`, () => songMenu(r.song), { size: 20 }))))),
+        iconButton('more', `More for ${r.song.title}`, () => songMenu(r.song), { size: 20 })), r.song)))),
     h('section', {}, h('div', { class: 'shelf-head' }, h('h2', {}, 'Top artists')),
       h('ol', { class: 'rows' }, artists.slice(0, 10).map((a, i) => h('li', { class: 'chart-row' },
         h('a', { class: 'row-main artist', href: `#${artistPath(a.name)}` }, h('span', { class: 'rank' }, String(i + 1)), h('span', { class: 'row-title' }, a.name)),
@@ -961,11 +982,12 @@ function render() {
 }
 
 function paintNav() {
+  if (holdingSong()) return; // painted again when the song is let go
   const { name, id } = route();
   $('tabs').replaceChildren(...TABS.map(([path, label, glyph]) =>
     h('a', { href: `#${path}`, 'aria-current': (name === path || (path === 'library' && (name === 'playlist' || name === 'mix'))) && 'page' }, icon(glyph), h('span', {}, label))));
-  $('side-lists').replaceChildren(h('div', { class: 'side-head' }, h('h2', {}, 'Playlists'), iconButton('add', 'New playlist', newPlaylist, { size: 20 })),
-    ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, 'aria-current': id === p.id && 'page' }, art({ art: coverOf(p), name: p.name }), h('span', {}, p.name))),
+  $('side-lists').replaceChildren(h('div', { class: 'side-head' }, h('h2', {}, 'Playlists'), iconButton('add', 'New playlist', newPlaylist, { size: 20, 'data-drop': 'new' })),
+    ...state.playlists.map((p) => h('a', { href: `#playlist/${p.id}`, dataset: { drop: 'list', list: p.id }, 'aria-current': id === p.id && 'page' }, art({ art: coverOf(p), name: p.name }), h('span', {}, p.name))),
     ...pinnedLists().map((l) => h('a', { href: `#mix/${l.id}`, 'aria-current': id === l.id && 'page' }, mixArt(l), h('span', {}, l.name))));
 }
 
@@ -1038,9 +1060,9 @@ function paintNow() {
   document.title = song && player.playing ? `${song.title} · Flipside` : 'Flipside';
   $('cover').replaceChildren(art(song || { art: `${location.origin}/icons/icon.svg` }, 'art huge'));
   $('now').replaceChildren(...(song
-    ? [h('button', { type: 'button', class: 'now-text', onclick: openPlayer, 'aria-label': `${song.title}. Open player` },
-      art(song), h('span', {}, h('span', { class: 'now-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
-    heart(song), iconButton('more', 'More for this song', () => songMenu(song), { size: 20, class: 'full-only' }), miniPlay, iconButton('next', 'Next', play.next, { class: 'mini' })]
+    ? [liftable(h('button', { type: 'button', class: 'now-text', onclick: openPlayer, 'aria-label': `${song.title}. Open player` },
+      art(song), h('span', {}, h('span', { class: 'now-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))), song),
+    heart(song), iconButton('list', 'Show the queue', () => { openPlayer(); setView('queue'); setDrawer(true); }, { size: 22, class: 'mini' }), iconButton('more', 'More for this song', () => songMenu(song), { size: 20, class: 'full-only' }), miniPlay, iconButton('next', 'Next', play.next, { class: 'mini' })]
     : [h('p', { class: 'muted' }, 'Nothing playing yet. Pick a song to start.')]));
   $('glow').replaceChildren(glow(song?.art));
   document.querySelectorAll('.row[data-id], .card[data-id], .chart-row[data-id]').forEach((el) => el.classList.toggle('current', el.dataset.id === song?.id));
@@ -1162,6 +1184,7 @@ setInterval(() => document.hidden || paintTime(), 500);
 $('volume').addEventListener('input', (e) => showVolume(Number(e.target.value)));
 
 function paintQueue() {
+  if (holdingSong()) return; // painted again when the song is let go
   const q = player.queue;
   shuffleButton.classList.toggle('on', q.shuffle);
   shuffleButton.setAttribute('aria-pressed', q.shuffle);
@@ -1172,10 +1195,10 @@ function paintQueue() {
   repeatButton.title = label;
 
   const upcoming = q.upcoming;
-  const list = h('ul', { class: 'queue-list' }, upcoming.slice(0, 150).map((item, i) => {
+  const line = (item, i) => {
     const { song, qid } = item;
-    return h('li', { class: 'queue-row', dataset: { qid } },
-      h('button', { type: 'button', class: 'grip', 'aria-label': `Move ${song.title}. Use the up and down arrow keys.`, onpointerdown: startDrag, onkeydown: (e) => {
+    return liftable(h('li', { class: 'queue-row', dataset: { qid } },
+      h('button', { type: 'button', class: 'grip', 'aria-label': `Move ${song.title}. Use the up and down arrow keys.`, onkeydown: (e) => {
         const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
         if (!step) return;
         e.preventDefault();
@@ -1184,13 +1207,21 @@ function paintQueue() {
         document.querySelector(`[data-qid="${qid}"] .grip`)?.focus();
       } }, icon('grip', 18)),
       h('button', { type: 'button', class: 'row-main', 'aria-label': `Play ${song.title}`, onclick: () => play.jump(qid) }, art(song),
-        h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, [song.artist, song.auto && 'Suggested'].filter(Boolean).join(' · ')))),
-      iconButton('close', `Remove ${song.title} from the queue`, () => { q.remove(qid); play.queueChanged(); }, { size: 18 }));
+        h('span', { class: 'row-text' }, h('span', { class: 'row-title' }, song.title), h('span', { class: 'row-sub' }, song.artist))),
+      iconButton('close', `Remove ${song.title} from the queue`, () => { q.remove(qid); play.queueChanged(); }, { size: 18 })), song, { qid });
+  };
+  // Three parts: songs queued by hand, the rest of what's playing, and suggestions.
+  const kindOf = (item, i) => (i < q.mine.length ? 'mine' : item.song.auto ? 'auto' : 'rest');
+  const HEADS = { mine: 'Your queue', rest: 'Then', auto: 'Suggested for you' };
+  const shown = upcoming.slice(0, 150);
+  const list = h('ul', { class: 'queue-list' }, shown.map((item, i) => {
+    const kind = kindOf(item, i);
+    return [(!i || kindOf(shown[i - 1], i - 1) !== kind) && h('li', { class: 'queue-head' }, kind === 'rest' && !i ? 'Next' : HEADS[kind]), line(item, i)];
   }));
   clearButton.hidden = view !== 'queue' || !upcoming.length;
   const top = $('queue').scrollTop;
   $('queue').replaceChildren(...[
-    upcoming.length ? list : h('p', { class: 'muted' }, state.settings.radio && q.current ? 'The queue is empty.' : 'Songs you add to the queue show up here.'),
+    upcoming.length ? list : h('p', { class: 'muted' }, state.settings.radio && q.current ? 'The queue is empty. Drag songs here, or choose Add to queue in a song\'s menu.' : 'Songs you add to the queue show up here. You can also drag them in.'),
     upcoming.length > 150 && h('p', { class: 'muted' }, `And ${plural(upcoming.length - 150, 'more song')}.`),
   ].filter(Boolean));
   $('queue').scrollTop = top;
@@ -1285,33 +1316,76 @@ function followLyrics() {
 }
 setInterval(() => document.hidden || followLyrics(), 250);
 
-function startDrag(e) {
-  const grip = e.currentTarget, item = grip.closest('li'), list = item.parentElement;
-  if (e.button) return;
-  grip.setPointerCapture(e.pointerId);
-  item.classList.add('dragging');
-  const move = (ev) => {
-    for (const other of list.children) {
-      if (other === item) continue;
-      const box = other.getBoundingClientRect();
-      const middle = box.top + box.height / 2;
-      const isBefore = other.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING;
-      if (isBefore && ev.clientY < middle) { list.insertBefore(item, other); grip.setPointerCapture(ev.pointerId); break; }
-      if (!isBefore && ev.clientY > middle) { other.after(item); grip.setPointerCapture(ev.pointerId); }
+// ----- dragging songs to playlists, the queue, or a new spot -----
+
+$('queue').dataset.drop = 'queue';
+$('queue').dataset.rows = '.queue-row';
+document.querySelector('.bar').dataset.drop = 'play';
+
+const queueInView = () => !small.matches && document.body.classList.contains('has-song') && state.settings.sideOpen && view === 'queue';
+
+setupDrag({
+  label(data, { type, id, index }) {
+    const many = data.songs.length > 1 ? `${plural(data.songs.length, 'song')} ` : '';
+    if (type === 'play') return data.qid || small.matches ? null : 'Play now';
+    if (type === 'next') return 'Play next';
+    if (type === 'queue') return index == null ? 'Add to queue' : data.qid ? 'Move here' : `Queue ${many}here`;
+    if (type === 'new') return 'New playlist';
+    const p = playlist(id);
+    if (!p || data.listId === id || (type === 'list' && data.playlistId === id)) return null;
+    const there = data.songs.length === 1 && p.songIds.includes(data.songs[0].id);
+    if (type === 'place') return there ? 'Move here' : `Add ${many}here`;
+    return there ? `Already in ${p.name}` : `Add ${many}to ${p.name}`;
+  },
+
+  drop(data, { type, id, index, before, after }) {
+    const songs = data.songs.map(clean), [song] = songs, q = player.queue;
+    if (type === 'play') {
+      if (songs.length > 1 || !q.current) return play.playSongs(songs);
+      q.place(songs, 0); // play it now, then carry on with the queue
+      play.queueChanged();
+      return play.next();
     }
-  };
-  const end = () => {
-    document.removeEventListener('pointermove', move);
-    document.removeEventListener('pointerup', end);
-    document.removeEventListener('pointercancel', end);
-    item.classList.remove('dragging');
-    player.queue.move(item.dataset.qid, [...list.children].indexOf(item));
-    play.queueChanged();
-  };
-  document.addEventListener('pointermove', move);
-  document.addEventListener('pointerup', end);
-  document.addEventListener('pointercancel', end);
-}
+    if (type === 'next' || (type === 'queue' && index == null)) {
+      if (data.qid) q.remove(data.qid);
+      return queueSongs(songs, type === 'next');
+    }
+    if (type === 'queue') {
+      // The music may have moved on during the drag, so go by the songs next to the drop, not by counting rows.
+      const at = (row) => q.upcoming.findIndex((i) => i.qid === row?.dataset.qid);
+      index = at(before) >= 0 ? at(before) : at(after) + 1;
+      const from = data.qid ? at({ dataset: data }) : -1;
+      if (from >= 0) q.move(data.qid, index > from ? index - 1 : index);
+      else if (data.qid) return; // it started playing meanwhile
+      else if (!q.current || player.finished) return queueSongs(songs, true);
+      else q.place(songs, index);
+      return play.queueChanged();
+    }
+    if (type === 'new') return nameSheet('New playlist', songs.length > 1 ? data.title : '', 'Create', (name) => { const p = createPlaylist(name); if (songs.length === 1) saved(song, p.id); addTo(p.id, songs); toast(`Added to ${name}.`, { label: 'Open', run: () => go(`playlist/${p.id}`) }); });
+    const p = playlist(id);
+    if (type === 'place') {
+      const added = placeIn(id, songs, index);
+      if (added && songs.length === 1) saved(song, id);
+      return added ? toast(`Added ${plural(added, 'song')}.`) : undefined;
+    }
+    const added = addTo(id, songs);
+    if (added && songs.length === 1) saved(song, id);
+    toast(!added ? `Already in ${p.name}.` : songs.length > 1 ? `Added ${plural(added, 'song')} to ${p.name}.` : `Added to ${p.name}.`);
+  },
+
+  /** Phones have no sidebar, so everything to drop on slides up. On a computer it's only needed when the queue isn't showing. */
+  tray(data, { grip }) {
+    if (grip || (!small.matches && queueInView())) return null;
+    const spot = (drop, glyph, label, more) => h('div', { class: 'tray-spot', dataset: { drop, ...more?.data } }, more?.art || icon(glyph, 22), h('span', {}, label));
+    return h('div', { class: 'tray', 'aria-hidden': 'true' },
+      h('div', { class: 'tray-main' }, spot('next', 'next', 'Play next'), spot('queue', 'list', 'Add to queue')),
+      small.matches && h('div', { class: 'tray-lists' }, spot('new', 'add', 'New playlist'),
+        state.playlists.filter((p) => p.id !== data.listId && p.id !== data.playlistId).map((p) => spot('list', '', p.name, { data: { list: p.id }, art: art({ art: coverOf(p), name: p.name }) }))));
+  },
+
+  tap(data) { if (data.songs.length === 1 && !data.listId) songMenu(data.songs[0], data.playlistId); },
+  end() { paintQueue(); paintNav(); },
+});
 
 function openPlayer() {
   if (!small.matches) { setSetting('sideOpen', true); paintSide(); return; }

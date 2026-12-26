@@ -119,6 +119,18 @@ export function addTo(playlistId, songs) {
   return added;
 }
 
+/** Puts songs at a chosen place in a playlist, moving any that are already there. Returns how many were new. */
+export function placeIn(playlistId, songs, index) {
+  const p = playlist(playlistId);
+  const ids = [...new Set(songs.map((s) => s.id))], moving = new Set(ids);
+  const fresh = ids.filter((id) => !p.songIds.includes(id)).length;
+  for (const song of songs) state.songs[song.id] ||= { ...song, addedAt: Date.now() };
+  const rest = (list) => list.filter((id) => !moving.has(id));
+  p.songIds = [...rest(p.songIds.slice(0, index)), ...ids, ...rest(p.songIds.slice(index))];
+  changed();
+  return fresh;
+}
+
 export function removeFrom(playlistId, songId) {
   const p = playlist(playlistId);
   p.songIds = p.songIds.filter((id) => id !== songId);

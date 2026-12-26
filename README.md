@@ -50,7 +50,8 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 | **YouTube playlists** | Same, with a link to a public or unlisted playlist. No key needed for the first 200 songs. |
 | **Your own songs** | Add MP3, M4A, FLAC and other files. They stay in your browser. |
 | **Remixes and remakes** | Search Audius (free, full songs) and YouTube, or choose a different version from a Spotify song's menu. |
-| **Queue** | Play next, add to queue, drag to reorder. |
+| **Queue** | Songs you add play right after the current one, in the order you added them, and stay when you play something else. |
+| **Drag and drop** | Drag any song to a playlist, to an exact spot in the queue, or to a new place in a playlist. On a phone, hold the song first. Whole playlists can be dragged too. |
 | **Search as you type** | Suggestions show up after two letters. Pick one with a tap or the arrow keys. |
 | **Lyrics** | Press **Lyrics** next to **Up next**. The current line lights up, and pressing any line moves the song there. This needs a full song, not a 30-second preview. If nobody has added the words, it says they're not available. |
 | **Shuffle and repeat** | Turning shuffle off restores the original order. |
