@@ -18,6 +18,8 @@ export const player = {
   loading: false,
   loadedId: null, // song currently loaded in an engine
   finished: false, // the last song in the queue has ended
+  holdAtEnd: false, // stay on this song when it ends, to show how someone sang it
+  version: '', // 'karaoke' while a version without the singer plays
 };
 
 let token = 0;
@@ -97,8 +99,35 @@ function setPlaying(playing, loading = false) {
   countTime();
   player.playing = playing;
   player.loading = loading;
+  holdControls();
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+  tellPosition();
   update();
+}
+
+// ---- the media controls in Windows, on keyboards and on lock screens ----
+// Those belong to whichever part of the page is playing. While a YouTube or Spotify player is, that's their
+// frame, which knows nothing about the queue, so previous and next are greyed out. The browser prefers the
+// main page if it plays something too, so a silent track runs alongside. iPhones may play only one thing at once.
+const onePlayer = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+let quiet = null;
+function holdControls() {
+  if (onePlayer || !('mediaSession' in navigator)) return;
+  if (!(player.playing && (player.engine === 'youtube' || player.engine === 'spotify'))) { quiet?.pause(); return; }
+  quiet ||= Object.assign(new Audio(URL.createObjectURL(silence(10))), { loop: true });
+  if (quiet.paused) quiet.play().catch(() => {});
+}
+/** A silent sound file. Browsers ignore anything under 5 seconds. */
+function silence(seconds) {
+  const rate = 8000, size = rate * seconds, head = new DataView(new ArrayBuffer(44));
+  const word = (at, text) => [...text].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0)));
+  word(0, 'RIFF'); head.setUint32(4, 36 + size, true); word(8, 'WAVEfmt '); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true);
+  head.setUint32(24, rate, true); head.setUint32(28, rate, true); head.setUint16(32, 1, true); head.setUint16(34, 8, true); word(36, 'data'); head.setUint32(40, size, true);
+  return new Blob([head, new Uint8Array(size).fill(128)], { type: 'audio/wav' });
+}
+function tellPosition(time = position().time) {
+  const { dur } = position();
+  try { if (dur > 0) navigator.mediaSession?.setPositionState?.({ duration: dur, position: Math.min(dur, Math.max(0, time)) }); } catch { /* not ready yet */ }
 }
 
 // ---- YouTube ----
@@ -187,7 +216,7 @@ function onYouTubeError({ data }) {
 }
 
 // ---- audio element ----
-audio.onplaying = () => { if (player.engine === 'audio') { failures = 0; setPlaying(true); } };
+audio.onplaying = () => { if (player.engine === 'audio') { failures = 0; mixer?.ctx.resume(); setPlaying(true); } };
 audio.onpause = () => { if (player.engine === 'audio' && !audio.ended) setPlaying(false); };
 audio.onwaiting = () => { if (player.engine === 'audio') setPlaying(player.playing, true); };
 audio.onended = () => { if (player.engine === 'audio') ended(); };
@@ -219,6 +248,7 @@ export async function load(song = player.queue.current, source = null) {
   player.engine = null;
   player.loadedId = null;
   player.preview = false;
+  player.version = source?.karaoke ? 'karaoke' : '';
   setPlaying(false, true);
   emit('song', song);
   try {
@@ -295,11 +325,63 @@ async function keepGoing(song) {
 function ended() {
   leave('done');
   setPlaying(false);
+  if (player.holdAtEnd) { player.loadedId = null; emit('song-end', player.queue.current); return; }
   const song = player.queue.next(true);
   if (!song) { player.finished = true; return; }
   queueChanged();
   if (sleep.afterSong) { setSleep(0); emit('song', song); emit('toast', 'Sleep timer: stopped after that song.'); return; }
   load(song);
+}
+
+// ---- less of the singer ----
+// Singers are usually mixed equally into the left and right channels, so taking one from the other removes most
+// of the voice. The bass sits in the middle too, and is added back. This needs the sound itself, so it can't work
+// on YouTube or Spotify players.
+let mixer = null;
+function makeMixer() {
+  const ctx = new AudioContext();
+  const gain = (value, more) => { const g = Object.assign(ctx.createGain(), more); g.gain.value = value; return g; };
+  const both = gain(1, { channelCount: 2, channelCountMode: 'explicit' }); // one-channel songs become two equal ones
+  const split = ctx.createChannelSplitter(2), side = gain(1.2), minus = gain(-1), dry = gain(1), wet = gain(0);
+  const middle = gain(0.9, { channelCount: 1, channelCountMode: 'explicit' });
+  const bass = Object.assign(ctx.createBiquadFilter(), { type: 'lowpass' });
+  bass.frequency.value = 150;
+  const hear = [ctx.createAnalyser(), ctx.createAnalyser()];
+  ctx.createMediaElementSource(audio).connect(both);
+  both.connect(split); both.connect(dry); both.connect(middle); both.connect(hear[0]);
+  split.connect(side, 0); split.connect(minus, 1); minus.connect(side);
+  side.connect(wet); side.connect(hear[1]);
+  middle.connect(bass); bass.connect(wet);
+  dry.connect(ctx.destination); wet.connect(ctx.destination);
+  const level = (a) => { const d = new Float32Array(a.fftSize); a.getFloatTimeDomainData(d); return Math.sqrt(d.reduce((n, x) => n + x * x, 0) / d.length); };
+  return { ctx, dry, wet, levels: () => hear.map(level) };
+}
+/** Turns the singer down in songs that play as plain sound. Resolves to whether it's on. */
+export async function lessVoice(on) {
+  if (!mixer) {
+    if (!on || player.engine !== 'audio') return false;
+    const { currentTime, src, paused } = audio;
+    audio.crossOrigin = 'anonymous'; // without this, browsers silence sound from other sites here
+    if (src) { audio.src = src; audio.currentTime = currentTime; if (!paused) audio.play().catch(() => {}); }
+    mixer = makeMixer();
+  }
+  const { ctx, dry, wet, levels } = mixer;
+  await ctx.resume();
+  const fade = (g, value) => g.gain.setTargetAtTime(value, ctx.currentTime, 0.08);
+  fade(dry, on ? 0 : 1); fade(wet, on ? 1 : 0);
+  if (!on) return false;
+  // Nothing left without the middle means the whole song is one-channel, and this would only mute it.
+  let all = 0, rest = 0;
+  for (let i = 0; i < 20 && player.playing; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    const [a, b] = levels(); all += a; rest += b;
+  }
+  if (all > 0.02 && rest < all * 0.03) {
+    fade(dry, 1); fade(wet, 0);
+    emit('toast', 'The voice can\'t be separated in this recording.');
+    return false;
+  }
+  return true;
 }
 
 // ---- sleep timer ----
@@ -358,6 +440,7 @@ export function jump(qid) {
   load();
 }
 export function seek(time) {
+  tellPosition(time);
   if (player.engine === 'youtube') yt?.seekTo?.(time, true);
   else if (player.engine === 'audio') audio.currentTime = time;
   else if (player.engine === 'spotify') { spotifyAt.time = time; spotify?.seek(Math.floor(time)); }
@@ -378,9 +461,11 @@ export function position() {
 
 if ('mediaSession' in navigator) {
   const handle = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not supported here */ } };
-  handle('play', toggle);
-  handle('pause', toggle);
+  handle('play', () => player.playing || toggle());
+  handle('pause', () => player.playing && toggle());
   handle('nexttrack', next);
   handle('previoustrack', previous);
   handle('seekto', (d) => seek(d.seekTime));
+  handle('seekforward', (d) => seek(position().time + (d.seekOffset || 10)));
+  handle('seekbackward', (d) => seek(Math.max(0, position().time - (d.seekOffset || 10))));
 }

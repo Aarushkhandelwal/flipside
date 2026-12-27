@@ -61,7 +61,11 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 | **Artist pages** | Popular songs and similar artists. **Follow** an artist to get more like them. |
 | **Sleep timer** | Fades out and stops after some minutes, or after the current song. |
 | **Playlist tools** | Filter and sort long playlists, and ask for songs that fit one. |
-| **Side panel** | The queue and lyrics slide in from the right (up from the bottom on phones). Drag the panel's edge to resize it. |
+| **Karaoke** | Press the microphone button, or **Sing it** in a song's menu. Big words fill as they're sung, with a countdown before you come in. Turn your own microphone on to get a score and a recording of your voice, which never leaves your device. **Without the singer** plays a karaoke version you pick from YouTube, or turns the voice down in your own files and Audius songs. |
+| **Liked Songs** | The heart on any song puts it in this playlist. |
+| **Media controls** | Play, pause, next and previous work from Windows' media pop-up, keyboard keys and Android's lock screen. |
+| **Sidebar** | Drag its edge to resize it, or shrink it to icons. |
+| **Side panel** | The queue and lyrics slide in from the right (up from the bottom on phones). Drag the panel's edge to resize it, or let it fill the window to read lyrics from across the room (Esc goes back). |
 
 ## Limits worth knowing
 
@@ -78,6 +82,6 @@ This is a personal project. Before opening it to the public, check the terms of 
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, `js/lists.js` makes the automatic playlists (`js/charts.js` holds their rules), and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, `js/lists.js` makes the automatic playlists (`js/charts.js` holds their rules), and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/karaoke.js` is the karaoke screen (`js/sing.js` holds its rules: line timing, hearing notes, scoring); `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
 - `api/`: small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
 - `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

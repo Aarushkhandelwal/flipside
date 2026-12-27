@@ -35,6 +35,13 @@ const PATHS = {
   down: 'M5 9l7 7 7-7',
   mic: 'M14.2 3.6a4 4 0 0 1 6.2 6.2M14.2 3.6a4 4 0 0 0 6.2 6.2M14.2 3.6 5 16.2 4 20l3.8-1L20.4 9.8',
   list: 'M4 5h16v5H4zM4 14.5h16M4 19h16',
+  sing: 'M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3M8.500 21h7',
+  stop: '!M6 6h12v12H6z',
+  restart: 'M5 12a7.500 7.500 0 1 0 2.500-5.600M7.800 2.800v4h4',
+  panel: 'M4 5h16v14H4zM9.500 5v14',
+  panelRight: 'M4 5h16v14H4zM14.500 5v14',
+  expand: 'M14 4h6v6M20 4l-6.500 6.500M10 20H4v-6M4 20l6.500-6.500',
+  shrink: 'M20 10h-6V4M14 10l6.500-6.500M4 14h6v6M10 14l-6.500 6.500',
   full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
   muted: 'M4 9.5v5h3.5L12 18.5v-13L7.500 9.5zM16 9.5l5 5M21 9.5l-5 5',
   left: 'M15 5l-7 7 7 7',
@@ -66,6 +73,7 @@ export const time = (s) => {
   return m >= 60 ? `${Math.floor(m / 60)}:${two(m % 60)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
 };
 
+const showable = (src) => src && (/^(https:|data:image\/)/.test(src) || src.startsWith(location.origin));
 /** Cover art, or a record label in a colour of its own when there is none. */
 export function art(item, className = 'art') {
   const box = h('div', { class: className });
@@ -75,14 +83,14 @@ export function art(item, className = 'art') {
     box.style.setProperty('--hue', hue);
     box.classList.add('label');
   };
-  if (item.art && (/^(https:|data:image\/)/.test(item.art) || item.art.startsWith(location.origin))) {
+  if (showable(item.art)) {
     box.append(h('img', { src: item.art, alt: '', loading: 'lazy', decoding: 'async', onerror: (e) => { e.target.remove(); label(); } }));
   } else label();
   return box;
 }
 
 /** Cover art blown up and blurred, used as coloured light behind things. */
-export const glow = (src) => h('div', { class: 'glow', 'aria-hidden': 'true' }, src && /^(https:|data:image\/)/.test(src) && h('img', { src, alt: '', onerror: (e) => e.target.remove() }));
+export const glow = (src) => h('div', { class: 'glow', 'aria-hidden': 'true' }, showable(src) && h('img', { src, alt: '', onerror: (e) => e.target.remove() }));
 
 const sheetEl = () => document.getElementById('sheet');
 /** Opens a dialog. `build(close)` returns its contents. */

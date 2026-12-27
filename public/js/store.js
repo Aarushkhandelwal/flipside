@@ -51,10 +51,10 @@ function guessCountry() {
 
 const blank = () => ({
   songs: {},
-  playlists: [{ id: 'mine', name: 'My songs', songIds: [] }],
+  playlists: [{ id: 'mine', name: 'Liked Songs', songIds: [] }],
   history: [], // newest first: { song, at }
   matches: {}, // song id -> which recording plays for it
-  settings: { ytKey: '', country: guessCountry(), radio: true, study: true, volume: 100, sideOpen: true, sideWidth: 380, shifts: {}, holiday: false, pins: ['trending', 'global50', 'top100'] },
+  settings: { ytKey: '', country: guessCountry(), radio: true, study: true, volume: 100, sideOpen: true, sideWidth: 380, navWidth: 236, navSlim: false, shifts: {}, holiday: false, pins: ['trending', 'global50', 'top100'] },
 });
 
 export const state = blank();
@@ -65,6 +65,7 @@ export async function load() {
   try {
     const saved = await kv.get('library');
     if (saved) Object.assign(state, saved, { settings: { ...state.settings, ...saved.settings } });
+    if (playlist('mine')?.name === 'My songs') playlist('mine').name = 'Liked Songs'; // its name until December 2026
   } catch (err) {
     console.warn('Storage unavailable', err);
     emit('storage-error');
@@ -181,6 +182,13 @@ export function setSetting(key, value) {
   state.settings[key] = value;
   save();
   emit('settings', key);
+}
+
+/** Seconds to move a song's lyrics by, as set by hand. */
+export const shiftOf = (id) => state.settings.shifts[id] || 0;
+export function addShift(id, by) {
+  const { [id]: old = 0, ...rest } = state.settings.shifts;
+  setSetting('shifts', Object.fromEntries([...Object.entries(rest).slice(-200), [id, old + by]]));
 }
 
 // ---- moving to another device ----
