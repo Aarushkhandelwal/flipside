@@ -5,7 +5,8 @@ import {
 } from './store.js';
 import * as music from './sources.js';
 import * as play from './player.js';
-import { parseLink, parseSongList, songKey } from './parse.js';
+import { parseLink, parseSongList, songKey, inviteLink, readInvite } from './parse.js';
+import { qrPath } from './qr.js';
 import { rank, searchText } from './match.js';
 import { suggest } from './suggest.js';
 import { findLyrics } from './lyrics.js';
@@ -929,6 +930,10 @@ function settings() {
           h('li', {}, 'Copy the key and paste it above.'))),
       h('p', { class: 'muted' }, 'A key finds up to 100 new songs a day. Each song is looked up once and remembered. The key stays in this browser and is only sent to Google.')),
     h('section', { class: 'panel' },
+      h('h2', {}, 'Share with family'),
+      h('p', {}, music.hasKey() ? 'They scan a code with their phone\'s camera, tap once, and full songs play. They never see or type your key.' : 'Save your YouTube key above first. Then you can make a code that sets up your family\'s phones, so nobody else has to type a key.'),
+      music.hasKey() && h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: (e) => attempt(e.currentTarget, 'Making the code…', showInvite) }, 'Show the family code'))),
+    h('section', { class: 'panel' },
       h('h2', {}, 'Your taste'),
       tasteView(),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.settings.radio, onchange: (e) => setSetting('radio', e.target.checked) }), 'Keep playing similar songs when the queue runs out'),
@@ -936,11 +941,92 @@ function settings() {
       h('p', {}, h('label', { class: 'inline-label' }, 'Show charts and search results for ', country))),
     h('section', { class: 'panel' },
       h('h2', {}, 'Move to another device'),
-      h('p', { class: 'muted' }, 'Your playlists and stats live in this browser. Save them to a file here, then open Flipside on your phone and load that file. Songs you added from your device and your YouTube key aren\'t in the file.'),
+      h('p', { class: 'muted' }, 'Your playlists and stats live in this browser. Save them to a file here, then open Flipside on your phone and load that file. Songs you added from your device and your YouTube key aren\'t in the file. For the key, use the family code above.'),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button quiet', onclick: saveBackup }, 'Save playlists and stats to a file'), restoreInput.label('Load a file'))),
     h('section', { class: 'panel' },
       h('h2', {}, 'About ads'),
       h('p', {}, 'Flipside has no ads. Audius songs and your own files never have any. YouTube videos play in YouTube\'s own player, and YouTube may show its ads there. Flipside can\'t remove those, and YouTube pauses when your phone screen locks.')));
+}
+
+// ----- family invitations: a QR code that carries the YouTube key -----
+
+const onThisComputer = /^(localhost|127\..*|\[::1\])$|\.localhost$/.test(location.hostname);
+
+function qrPicture(text) {
+  const { size, d } = qrPath(text);
+  const ns = 'http://www.w3.org/2000/svg';
+  const make = (tag, attrs) => { const el = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+  const svg = make('svg', { viewBox: `0 0 ${size} ${size}`, class: 'qr', role: 'img', 'aria-label': 'QR code to set up Flipside on another phone', 'shape-rendering': 'crispEdges' });
+  svg.append(make('path', { fill: '#fff', d: `M0 0h${size}v${size}H0z` }), make('path', { fill: '#000', d }));
+  return svg;
+}
+
+async function showInvite() {
+  // "localhost" means "this device" on every device, so phones need this computer's own name.
+  let bases = [location.origin];
+  if (onThisComputer) {
+    const found = await fetch('/api/where').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!found?.numbers.length) throw new Error('This computer isn\'t on a network. Connect to your Wi-Fi and try again.');
+    bases = [found.name, found.numbers[0]];
+  }
+  let at = 0;
+  sheet('Family code', (close) => {
+    const link = () => inviteLink(bases[at], { key: state.settings.ytKey, country: state.settings.country });
+    const picture = h('div', { class: 'qr-box' });
+    const address = h('p', { class: 'muted qr-address' });
+    const other = h('button', { type: 'button', class: 'link', onclick: () => { at = 1 - at; paint(); } });
+    const why = h('p', { class: 'muted' });
+    const paint = () => {
+      picture.replaceChildren(qrPicture(link()));
+      address.textContent = bases[at].replace(/^https?:\/\//, '');
+      other.textContent = at ? 'Go back to the first code' : 'Page won\'t open on that phone? Try the other code';
+      why.hidden = !at;
+      why.textContent = 'This one opens on every phone, but YouTube blocks many official music videos at an address made of numbers. Use it only if the first code doesn\'t open.';
+    };
+    paint();
+    return [
+      picture, address,
+      h('ol', { class: 'steps' },
+        onThisComputer && h('li', {}, 'Connect their phone to the same Wi-Fi as this computer.'),
+        h('li', {}, 'Point its camera at the code and open the link.'),
+        h('li', {}, 'Tap Start listening. That\'s it, and it\'s only needed once.')),
+      why,
+      onThisComputer && h('p', {}, other),
+      h('p', { class: 'note' }, 'The code contains your YouTube key, so show it only to people you trust. Everyone shares your roughly 100 new songs a day. To stop sharing, delete the key in ', h('a', { href: 'https://console.cloud.google.com/apis/credentials', target: '_blank', rel: 'noopener' }, 'Google\'s console'), ' and make a new one.'),
+      onThisComputer && h('p', { class: 'muted' }, 'Flipside plays on their phones while it\'s running on this computer.'),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button quiet', onclick: () => navigator.clipboard.writeText(link()).then(() => toast('Link copied. It contains your key, so send it only to family.'), () => toast('This browser didn\'t allow copying.')) }, 'Copy the link instead'),
+        h('button', { type: 'button', class: 'button quiet', onclick: close }, 'Done')),
+    ];
+  });
+}
+
+let invite = null;
+/** Takes the invitation out of the address bar, so the key isn't left on show. */
+function takeInvite() {
+  const { name, params } = route();
+  if (name !== 'join' || ![...params].length) return;
+  invite = readInvite(params);
+  history.replaceState(history.state, '', '#join');
+}
+
+function joinPage() {
+  const home = h('div', { class: 'actions' }, h('a', { class: 'button', href: '#home' }, 'Go to Flipside'));
+  if (!invite) return music.hasKey() ? page('You\'re all set', h('p', {}, 'Full songs are already turned on here.'), home) : page('That invitation didn\'t work', h('p', {}, 'Scan the code again, or ask for a new one.'), home);
+  if (invite.key === state.settings.ytKey) return page('You\'re all set', h('p', {}, 'This device is already part of the family.'), home);
+  const start = (e) => attempt(e.currentTarget, 'Getting ready…', async () => {
+    await music.checkKey(invite.key).catch((err) => { throw err.code === 'bad_key' ? new Error('This invitation has stopped working. Ask for a new code.') : err; });
+    setSetting('ytKey', invite.key);
+    if (invite.country) setSetting('country', invite.country);
+    invite = null;
+    go('home');
+    toast('You\'re all set. Pick a song and enjoy.');
+    auto.refreshCharts();
+  });
+  return page('You\'re invited to Flipside',
+    h('p', {}, 'Someone in your family is sharing their music player with you. There\'s no account and nothing to install, and you get your own playlists and suggestions.'),
+    music.hasKey() && h('p', { class: 'note' }, 'This replaces the YouTube key saved on this device.'),
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'button', onclick: start }, icon('play', 18), 'Start listening')));
 }
 
 /** What Flipside has worked out about the listener, in plain words. */
@@ -979,8 +1065,9 @@ function route() {
 }
 
 function render() {
+  takeInvite();
   const { name, id, params } = route();
-  const views = { home, search: () => search(params), library, add: () => addPage(params), stats, settings, playlist: () => playlistPage(id), mix: () => mixPage(id), artist: () => artistPage(decodeURIComponent(id || '')) };
+  const views = { join: joinPage, home, search: () => search(params), library, add: () => addPage(params), stats, settings, playlist: () => playlistPage(id), mix: () => mixPage(id), artist: () => artistPage(decodeURIComponent(id || '')) };
   main.dataset.page = name;
   main.dataset.at = name === 'mix' ? String(auto.findList(id)?.at) : '';
   main.replaceChildren(...[(views[name] || home)()].flat(Infinity).filter(Boolean));

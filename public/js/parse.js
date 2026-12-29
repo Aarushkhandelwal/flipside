@@ -142,3 +142,12 @@ export function readId3(buffer) {
   }
   return out;
 }
+
+// ---- family invitations ----
+// Everything sits after the #, a part of the address that browsers never send to a server.
+export const inviteLink = (base, { key, country }) => `${base}/#join?${new URLSearchParams({ k: key, c: country })}`;
+/** What an invitation holds, or null if its key can't be one. */
+export function readInvite(params) {
+  const key = (params.get('k') || '').trim(), country = params.get('c') || '';
+  return /^[\w-]{20,100}$/.test(key) ? { key, country: /^[a-z]{2}$/.test(country) ? country : '' } : null;
+}

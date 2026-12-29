@@ -28,7 +28,7 @@ You need [Node.js](https://nodejs.org) 22 or newer. There is nothing else to ins
 npm start
 ```
 
-Then open <http://localhost:3000>. It also prints an address for phones on the same Wi-Fi, but YouTube blocks many official music videos at addresses made only of numbers, so use the online version on a phone.
+Then open <http://localhost:3000>. It also prints an address for phones on the same Wi-Fi. Use the one ending in `.local`: YouTube blocks many official music videos at addresses made only of numbers. Phones can play only while this computer is running Flipside. The microphone needs the online version.
 
 ## What plays, and what needs setup
 
@@ -62,6 +62,7 @@ Adding a free YouTube key once (steps in **Settings**) makes everything in the l
 | **Sleep timer** | Fades out and stops after some minutes, or after the current song. |
 | **Playlist tools** | Filter and sort long playlists, and ask for songs that fit one. |
 | **Karaoke** | Press the microphone button, or **Sing it** in a song's menu. Big words fill as they're sung, with a countdown before you come in. Turn your own microphone on to get a score and a recording of your voice, which never leaves your device. **Without the singer** plays a karaoke version you pick from YouTube, or turns the voice down in your own files and Audius songs. |
+| **Family code** | In **Settings**, show a QR code that sets up another phone with one scan and one tap, so nobody else types a YouTube key. The code contains your key, so share it only with people you trust. Everyone gets their own playlists. |
 | **Liked Songs** | The heart on any song puts it in this playlist. |
 | **Media controls** | Play, pause, next and previous work from Windows' media pop-up, keyboard keys and Android's lock screen. |
 | **Sidebar** | Drag its edge to resize it, or shrink it to icons. |
@@ -82,6 +83,6 @@ This is a personal project. Before opening it to the public, check the terms of 
 
 `npm test` runs the tests. No dependencies, no build step.
 
-- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, `js/lists.js` makes the automatic playlists (`js/charts.js` holds their rules), and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/karaoke.js` is the karaoke screen (`js/sing.js` holds its rules: line timing, hearing notes, scoring); `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
+- `public/`: the whole site. `js/sources.js` handles search, import, matching and suggestions; `js/youtube.js` talks to YouTube; `js/player.js` plays; `js/embed.js` loads the official YouTube and Spotify players; `js/sound.js` measures how songs sound (in `js/sound-worker.js`), `js/taste.js` learns and ranks, `js/stats.js` counts plays, `js/lists.js` makes the automatic playlists (`js/charts.js` holds their rules), and `js/discover.js` finds candidates; `js/suggest.js` shows suggestions while typing; `js/karaoke.js` is the karaoke screen (`js/sing.js` holds its rules: line timing, hearing notes, scoring); `js/qr.js` draws the family QR code on the device; `js/lyrics.js` finds lyrics on LRCLIB, which gets the song's name and artist; `js/queue.js`, `parse.js` and `match.js` hold the tested logic; `js/app.js` is the interface; `js/store.js` saves in the browser.
 - `api/`: small functions for services that don't answer browsers directly (Spotify pages, Deezer similar artists, Apple's chart).
 - `vercel.json`: hosting settings and security headers, also used by the local server in `tools/serve.js`.

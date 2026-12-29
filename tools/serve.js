@@ -18,11 +18,19 @@ const HEADERS = Object.fromEntries(config.headers[0].headers.map((h) => [h.key, 
 const API = {};
 for (const name of ['spotify', 'related', 'chart', 'suggest']) API[`/api/${name}`] = (await import(`../api/${name}.js`)).GET;
 
+/** This computer's own address and name on the Wi-Fi, for the family QR code. The name matters: YouTube blocks many videos at number-only addresses. */
+function where() {
+  const nets = Object.values(os.networkInterfaces()).flat().filter((n) => n.family === 'IPv4' && !n.internal && !n.address.startsWith('169.254.'));
+  return { name: `http://${os.hostname().toLowerCase().replace(/\.local$/, '')}.local:${PORT}`, numbers: nets.map((n) => `http://${n.address}:${PORT}`) };
+}
+const isThisComputer = (req) => /^(::1|(::ffff:)?127\.)/.test(req.socket.remoteAddress || '');
+
 const server = http.createServer(async (req, res) => {
   const send = (status, headers, body) => { res.writeHead(status, { ...HEADERS, ...headers }); res.end(req.method === 'HEAD' ? undefined : body); };
   try {
     const url = new URL(req.url, 'http://localhost');
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, {}, 'Not allowed');
+    if (url.pathname === '/api/where' && isThisComputer(req)) return send(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify(where()));
     if (API[url.pathname]) {
       const answer = await API[url.pathname](new Request(url));
       return send(answer.status, Object.fromEntries(answer.headers), await answer.text());
@@ -41,9 +49,11 @@ server.on('error', (err) => {
 });
 server.listen(PORT, () => {
   console.log(`\nFlipside is running.\n  On this computer:  http://localhost:${PORT}`);
-  for (const net of Object.values(os.networkInterfaces()).flat()) {
-    if (net.family === 'IPv4' && !net.internal && !net.address.startsWith('169.254.')) console.log(`  On your phone:     http://${net.address}:${PORT}   (same Wi-Fi)`);
+  const { name, numbers } = where();
+  if (numbers.length) {
+    console.log(`  On your phone:     ${name}   (same Wi-Fi)`);
+    console.log(`  If that won't open: ${numbers.join(' or ')}   (YouTube blocks many music videos at number addresses)`);
+    console.log('\nTo set up a phone without typing a key, open Settings on this computer and show the family code.');
   }
-  console.log('\nNote: YouTube blocks many music videos at the phone address above, because it is only numbers.\nPut the site online (see README) for full use on a phone.');
   console.log('\nPress Ctrl+C to stop.\n');
 });

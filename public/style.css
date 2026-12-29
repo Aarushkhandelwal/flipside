@@ -309,6 +309,11 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 .tray-spot .art { width: 42px; }
 .tray-spot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* ---- family code ---- */
+.qr-box { justify-self: center; }
+.qr { display: block; width: min(280px, 72vw); border-radius: 16px; }
+.qr-address { justify-self: center; text-align: center; }
+
 /* ---- stats ---- */
 .stat-intro { display: grid; gap: 14px; justify-items: start; }
 .stat-line { font-size: 1.35rem; line-height: 1.35; }
